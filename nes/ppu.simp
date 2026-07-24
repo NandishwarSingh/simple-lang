@@ -13,6 +13,67 @@ fn tile_pixel(chr: *u8, tile: int, row: int, col: int) -> int {
     return (((hi >> bit) & 1) << 1) | ((lo >> bit) & 1);
 }
 
+// background colour index (0..3) at screen pixel (px,py) from nametable 0.
+fn bg_pixel(ram: *u8, bgPat: int, px: int, py: int) -> int {
+    let tile = rd(ram, 0x3000 + (py / 8) * 32 + (px / 8));   // PPU $2000
+    let tb = bgPat + tile * 16;
+    let bit = 7 - (px % 8);
+    let lo = rd(ram, tb + (py % 8));
+    let hi = rd(ram, tb + 8 + (py % 8));
+    return (((hi >> bit) & 1) << 1) | ((lo >> bit) & 1);
+}
+
+// does sprite 0 have an opaque pixel over an opaque background pixel on this
+// scanline? (scanline-granular sprite-0 hit — enough for a status-bar split.)
+fn sprite0_on_scanline(ram: *u8, sl: int) -> bool {
+    let sy = rd(ram, 0x0900);                                // OAM[0] = sprite 0 Y
+    if (sl < sy + 1) { return false; }
+    if (sl >= sy + 9) { return false; }
+    let tile = rd(ram, 0x0901);
+    let sx = rd(ram, 0x0903);
+    let sprPat = 0x1000 + 0x1000 * ((rd(ram, 0x0800) >> 3) & 1);
+    let bgPat = 0x1000 + 0x1000 * ((rd(ram, 0x0800) >> 4) & 1);
+    let tb = sprPat + tile * 16 + (sl - (sy + 1));
+    let lo = rd(ram, tb);
+    let hi = rd(ram, tb + 8);
+    for (col in 0..8) {
+        let bit = 7 - col;
+        let sci = (((hi >> bit) & 1) << 1) | ((lo >> bit) & 1);
+        let px = sx + col;
+        if (sci != 0 && px < 255) {                          // hit never fires at x=255
+            if (bg_pixel(ram, bgPat, px, sl) != 0) { return true; }
+        }
+    }
+    return false;
+}
+
+// advance the PPU one dot. State: dot(0x0810,16b), scanline(0x0812,16b),
+// sprite0-done(0x0814). Sets vblank + nmi-pending at (241,1), clears vblank +
+// sprite-0 hit at (261,1), and sets sprite-0 hit on the scanline it occurs.
+fn ppu_tick(ram: *u8) {
+    let dot = rd16(ram, 0x0810);
+    let sl = rd16(ram, 0x0812);
+    if (sl == 241 && dot == 1) {
+        wr(ram, 0x0802, rd(ram, 0x0802) | 0x80);             // vblank set
+        if ((rd(ram, 0x0800) & 0x80) != 0) { wr(ram, 0x080A, 1); }   // NMI pending
+    }
+    if (sl == 261 && dot == 1) {
+        wr(ram, 0x0802, rd(ram, 0x0802) & 0x3F);             // clear vblank + sprite0
+        wr(ram, 0x0814, 0);
+    }
+    if (sl < 240 && dot == 2 && rd(ram, 0x0814) == 0 && (rd(ram, 0x0801) & 0x18) != 0) {
+        if (sprite0_on_scanline(ram, sl)) {
+            wr(ram, 0x0802, rd(ram, 0x0802) | 0x40);         // sprite-0 hit
+            wr(ram, 0x0814, 1);
+        }
+    }
+    let mut nd = dot + 1;
+    let mut nsl = sl;
+    if (nd > 340) { nd = 0; nsl = sl + 1; if (nsl > 261) { nsl = 0; } }
+    wr16(ram, 0x0810, nd);
+    wr16(ram, 0x0812, nsl);
+}
+
 // Render a 32x30 tile nametable to a 256x240 RGB framebuffer (fb, 3 bytes per
 // pixel). `nt` holds one tile index per cell; `pal` is four RGB triples (12
 // bytes) — the 4-colour palette the 2-bit indices map through. This is the

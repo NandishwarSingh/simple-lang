@@ -126,8 +126,15 @@ table + branch-taken and page-cross penalties). Validated hard — running
 instructions, alongside every register. This is the timing foundation demanding
 games need.
 
-The remaining piece for commercial-grade games like SMB is a **cycle-driven
-scanline PPU with sprite-0 hit** (the CPU and PPU ticking in lockstep so the
-status-bar/playfield split fires at the right scanline), then more **mappers**
-(MMC1/UxROM/MMC3) and the **APU** for sound. Games that lean on that accuracy
-(e.g. Shiru's *Alter Ego*) render black until it lands.
+**Cycle-driven lockstep PPU:** `run_frame` now steps the CPU and ticks the PPU
+3 dots per cycle across a full 89342-dot frame. vblank and NMI fire at the exact
+scanline, and **sprite-0 hit** is set when sprite 0 overlaps the background — so
+games that poll it for a status-bar/playfield split no longer hang. The working
+ROMs still render correctly under the new timing.
+
+The last piece for scrolling games (SMB included) is **per-scanline background
+rendering**: drawing each scanline with the scroll register value *at that
+scanline*, so a split screen shows a fixed bar over a scrolling field. Today the
+renderer draws one frame from the final nametable state, so scrolling games
+(e.g. *Alter Ego*) don't display yet. After that: more **mappers**
+(MMC1/UxROM/MMC3) and the **APU** for sound.

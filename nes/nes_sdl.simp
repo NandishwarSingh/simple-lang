@@ -48,6 +48,7 @@ fn main() {
 
     let ram = malloc(20480);
     for (i in 0..20480) { wr(ram, i, 0); }
+    init_cycles(ram);
     for (i in 0..chrsz) { wr(ram, 0x1000 + i, rd(chr, i)); }
     let cpu = malloc(8);
     reset(cpu, ram, prg, prgsz);
