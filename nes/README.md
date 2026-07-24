@@ -120,7 +120,14 @@ Verified headless (rendering frames to PPM) on freely-licensed NROM ROMs:
 - **`nestest.nes`** boots its interactive menu and, driven by Start, runs its
   whole suite to all-OK.
 
-Demanding commercial-grade games (e.g. Shiru's *Alter Ego*) render black — they
-need **cycle-accurate timing**, which the approximate per-frame model doesn't
-provide yet. That's the main remaining upgrade, alongside more **mappers**
-(MMC1/UxROM/MMC3) and the **APU** for sound.
+**Cycle-accurate CPU:** `step` now tracks real per-instruction cycles (base
+table + branch-taken and page-cross penalties). Validated hard — running
+`nestest.nes` matches the reference log's `CYC` field **exactly** for all 5004
+instructions, alongside every register. This is the timing foundation demanding
+games need.
+
+The remaining piece for commercial-grade games like SMB is a **cycle-driven
+scanline PPU with sprite-0 hit** (the CPU and PPU ticking in lockstep so the
+status-bar/playfield split fires at the right scanline), then more **mappers**
+(MMC1/UxROM/MMC3) and the **APU** for sound. Games that lean on that accuracy
+(e.g. Shiru's *Alter Ego*) render black until it lands.

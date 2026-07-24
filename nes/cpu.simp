@@ -174,8 +174,18 @@ fn m_zp(c: *u8, r: *u8, p: *u8, s: int) -> int { return fetch(c, r, p, s); }
 fn m_zpx(c: *u8, r: *u8, p: *u8, s: int) -> int { return (fetch(c, r, p, s) + getX(c)) & 0xFF; }
 fn m_zpy(c: *u8, r: *u8, p: *u8, s: int) -> int { return (fetch(c, r, p, s) + getY(c)) & 0xFF; }
 fn m_abs(c: *u8, r: *u8, p: *u8, s: int) -> int { let lo = fetch(c, r, p, s); let hi = fetch(c, r, p, s); return lo | (hi << 8); }
-fn m_abx(c: *u8, r: *u8, p: *u8, s: int) -> int { let lo = fetch(c, r, p, s); let hi = fetch(c, r, p, s); return ((lo | (hi << 8)) + getX(c)) & 0xFFFF; }
-fn m_aby(c: *u8, r: *u8, p: *u8, s: int) -> int { let lo = fetch(c, r, p, s); let hi = fetch(c, r, p, s); return ((lo | (hi << 8)) + getY(c)) & 0xFFFF; }
+fn m_abx(c: *u8, r: *u8, p: *u8, s: int) -> int {
+    let base = fetch(c, r, p, s) | (fetch(c, r, p, s) << 8);
+    let eff = (base + getX(c)) & 0xFFFF;
+    if ((base & 0xFF00) != (eff & 0xFF00)) { wr(r, 0x080F, 1); }   // page cross
+    return eff;
+}
+fn m_aby(c: *u8, r: *u8, p: *u8, s: int) -> int {
+    let base = fetch(c, r, p, s) | (fetch(c, r, p, s) << 8);
+    let eff = (base + getY(c)) & 0xFFFF;
+    if ((base & 0xFF00) != (eff & 0xFF00)) { wr(r, 0x080F, 1); }
+    return eff;
+}
 fn m_izx(c: *u8, r: *u8, p: *u8, s: int) -> int {
     let z = (fetch(c, r, p, s) + getX(c)) & 0xFF;
     return busrd(r, p, s, z) | (busrd(r, p, s, (z + 1) & 0xFF) << 8);
@@ -183,7 +193,9 @@ fn m_izx(c: *u8, r: *u8, p: *u8, s: int) -> int {
 fn m_izy(c: *u8, r: *u8, p: *u8, s: int) -> int {
     let z = fetch(c, r, p, s);
     let base = busrd(r, p, s, z) | (busrd(r, p, s, (z + 1) & 0xFF) << 8);
-    return (base + getY(c)) & 0xFFFF;
+    let eff = (base + getY(c)) & 0xFFFF;
+    if ((base & 0xFF00) != (eff & 0xFF00)) { wr(r, 0x080F, 1); }
+    return eff;
 }
 
 // ---- stack (page 0x0100) ---------------------------------------------------
@@ -222,11 +234,55 @@ fn op_ror(c: *u8, v: int) -> int { let oc = getf(c, 0); setf(c, 0, (v & 1) != 0)
 fn branch(c: *u8, r: *u8, p: *u8, s: int, take: bool) {
     let o = fetch(c, r, p, s);
     let off = o - (256 * ((o >> 7) & 1));       // signed 8-bit
-    if (take) { setPC(c, (getPC(c) + off) & 0xFFFF); }
+    if (take) {
+        let old = getPC(c);
+        let neu = (old + off) & 0xFFFF;
+        setPC(c, neu);
+        let mut pen = 1;                        // +1 taken, +1 more if page crossed
+        if ((old & 0xFF00) != (neu & 0xFF00)) { pen = 2; }
+        wr(r, 0x080E, pen);
+    }
+}
+
+// ---- cycle timing --------------------------------------------------------
+// Fill per-opcode base cycles at ram[0x0A00] and the "+1 on page-cross" penalty
+// flag (indexed reads) at ram[0x0B00]. Per-instruction extras are tracked live:
+// ram[0x080E] = branch penalty (set by branch()), ram[0x080F] = page-crossed
+// flag (set by the indexed addressing modes). instr_cycles() combines them.
+fn init_cycles(ram: *u8) {
+    let mut b = list int;
+    push(b,7);push(b,6);push(b,2);push(b,8);push(b,3);push(b,3);push(b,5);push(b,5);push(b,3);push(b,2);push(b,2);push(b,2);push(b,4);push(b,4);push(b,6);push(b,6);
+    push(b,2);push(b,5);push(b,2);push(b,8);push(b,4);push(b,4);push(b,6);push(b,6);push(b,2);push(b,4);push(b,2);push(b,7);push(b,4);push(b,4);push(b,7);push(b,7);
+    push(b,6);push(b,6);push(b,2);push(b,8);push(b,3);push(b,3);push(b,5);push(b,5);push(b,4);push(b,2);push(b,2);push(b,2);push(b,4);push(b,4);push(b,6);push(b,6);
+    push(b,2);push(b,5);push(b,2);push(b,8);push(b,4);push(b,4);push(b,6);push(b,6);push(b,2);push(b,4);push(b,2);push(b,7);push(b,4);push(b,4);push(b,7);push(b,7);
+    push(b,6);push(b,6);push(b,2);push(b,8);push(b,3);push(b,3);push(b,5);push(b,5);push(b,3);push(b,2);push(b,2);push(b,2);push(b,3);push(b,4);push(b,6);push(b,6);
+    push(b,2);push(b,5);push(b,2);push(b,8);push(b,4);push(b,4);push(b,6);push(b,6);push(b,2);push(b,4);push(b,2);push(b,7);push(b,4);push(b,4);push(b,7);push(b,7);
+    push(b,6);push(b,6);push(b,2);push(b,8);push(b,3);push(b,3);push(b,5);push(b,5);push(b,4);push(b,2);push(b,2);push(b,2);push(b,5);push(b,4);push(b,6);push(b,6);
+    push(b,2);push(b,5);push(b,2);push(b,8);push(b,4);push(b,4);push(b,6);push(b,6);push(b,2);push(b,4);push(b,2);push(b,7);push(b,4);push(b,4);push(b,7);push(b,7);
+    push(b,2);push(b,6);push(b,2);push(b,6);push(b,3);push(b,3);push(b,3);push(b,3);push(b,2);push(b,2);push(b,2);push(b,2);push(b,4);push(b,4);push(b,4);push(b,4);
+    push(b,2);push(b,6);push(b,2);push(b,6);push(b,4);push(b,4);push(b,4);push(b,4);push(b,2);push(b,5);push(b,2);push(b,5);push(b,5);push(b,5);push(b,5);push(b,5);
+    push(b,2);push(b,6);push(b,2);push(b,6);push(b,3);push(b,3);push(b,3);push(b,3);push(b,2);push(b,2);push(b,2);push(b,2);push(b,4);push(b,4);push(b,4);push(b,4);
+    push(b,2);push(b,5);push(b,2);push(b,5);push(b,4);push(b,4);push(b,4);push(b,4);push(b,2);push(b,4);push(b,2);push(b,4);push(b,4);push(b,4);push(b,4);push(b,4);
+    push(b,2);push(b,6);push(b,2);push(b,8);push(b,3);push(b,3);push(b,5);push(b,5);push(b,2);push(b,2);push(b,2);push(b,2);push(b,4);push(b,4);push(b,6);push(b,6);
+    push(b,2);push(b,5);push(b,2);push(b,8);push(b,4);push(b,4);push(b,6);push(b,6);push(b,2);push(b,4);push(b,2);push(b,7);push(b,4);push(b,4);push(b,7);push(b,7);
+    push(b,2);push(b,6);push(b,2);push(b,8);push(b,3);push(b,3);push(b,5);push(b,5);push(b,2);push(b,2);push(b,2);push(b,2);push(b,4);push(b,4);push(b,6);push(b,6);
+    push(b,2);push(b,5);push(b,2);push(b,8);push(b,4);push(b,4);push(b,6);push(b,6);push(b,2);push(b,4);push(b,2);push(b,7);push(b,4);push(b,4);push(b,7);push(b,7);
+    for (i in 0..256) { wr(ram, 0x0A00 + i, b[i]); wr(ram, 0x0B00 + i, 0); }
+    let mut pen = list int;
+    push(pen,0x1D);push(pen,0x19);push(pen,0x11);push(pen,0x3D);push(pen,0x39);push(pen,0x31);
+    push(pen,0x5D);push(pen,0x59);push(pen,0x51);push(pen,0x7D);push(pen,0x79);push(pen,0x71);
+    push(pen,0xBD);push(pen,0xB9);push(pen,0xB1);push(pen,0xDD);push(pen,0xD9);push(pen,0xD1);
+    push(pen,0xFD);push(pen,0xF9);push(pen,0xF1);push(pen,0xBC);push(pen,0xBE);
+    for (i in 0..len(pen)) { wr(ram, 0x0B00 + pen[i], 1); }
+}
+fn instr_cycles(ram: *u8, op: int) -> int {
+    if (op < 0) { return 2; }
+    return rd(ram, 0x0A00 + op) + (rd(ram, 0x080F) & rd(ram, 0x0B00 + op)) + rd(ram, 0x080E);
 }
 
 // ---- one instruction. Returns the opcode (0x00 = BRK, halts test harness). -
 fn step(c: *u8, ram: *u8, prg: *u8, prgsz: int) -> int {
+    wr(ram, 0x080E, 0); wr(ram, 0x080F, 0);          // reset branch/page-cross extras
     let op = fetch(c, ram, prg, prgsz);
 
     // ---- LDA (all modes) ----

@@ -15,12 +15,12 @@ fn hex1(n: int) -> str { return substr("0123456789ABCDEF", n & 0xF, (n & 0xF) + 
 fn hex2(n: int) -> str { return hex1((n >> 4) & 0xF) + hex1(n & 0xF); }
 fn hex4(n: int) -> str { return hex2((n >> 8) & 0xFF) + hex2(n & 0xFF); }
 
-fn trace(c: *u8, ram: *u8, prg: *u8, prgsz: int) {
+fn trace(c: *u8, ram: *u8, prg: *u8, prgsz: int, cyc: int) {
     let pc = getPC(c);
     let op = busrd(ram, prg, prgsz, pc);
     print(hex4(pc) + "  " + hex2(op) + "  A:" + hex2(getA(c)) +
           " X:" + hex2(getX(c)) + " Y:" + hex2(getY(c)) +
-          " P:" + hex2(getP(c)) + " SP:" + hex2(getSP(c)));
+          " P:" + hex2(getP(c)) + " SP:" + hex2(getSP(c)) + " CYC:" + str(cyc));
 }
 
 fn main() {
@@ -34,6 +34,7 @@ fn main() {
     let cpu = malloc(8);
     let ram = malloc(20480);
     for (i in 0..2048) { wr(ram, i, 0); }
+    init_cycles(ram);
 
     reset(cpu, ram, prg, prgsz);
     setPC(cpu, 0xC000);          // nestest automated entry point
@@ -43,14 +44,16 @@ fn main() {
     // trace on if a second arg is present (any value); otherwise silent+result
     let doTrace = argc() > 2;
     let mut n = 0;
+    let mut cyc = 7;             // 7 cycles consumed by reset (matches nestest.log)
     while (n < 9000) {
-        if (doTrace) { trace(cpu, ram, prg, prgsz); }
+        if (doTrace) { trace(cpu, ram, prg, prgsz, cyc); }
         let op = step(cpu, ram, prg, prgsz);
         if (op < 0) {
             print("unimplemented opcode " + hex2(0 - op) + " after " + str(n) + " instructions");
             n = 0 - 1;
             n = 9000;
         }
+        cyc = cyc + instr_cycles(ram, op);
         n = n + 1;
     }
 
