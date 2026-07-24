@@ -91,8 +91,7 @@ fn main() {
         set_buttons(ram, buttons);
 
         // ---- one frame ----
-        run_frame(cpu, ram, prg, prgsz);
-        render_frame(fb, ram, master);
+        run_frame(cpu, ram, prg, prgsz, fb, master);
         for (i in 0..61440) {
             px[i] = argb(rd(fb, i * 3), rd(fb, i * 3 + 1), rd(fb, i * 3 + 2));
         }

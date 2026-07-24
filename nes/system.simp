@@ -1,22 +1,34 @@
-// nes/system.simp — advance the machine one frame, CPU and PPU in lockstep.
+// nes/system.simp — advance the machine one frame, CPU and PPU in lockstep,
+// rendering the background scanline-by-scanline as the PPU reaches each line.
 //
-// Cycle-driven: each instruction runs, then the PPU ticks 3 dots per CPU cycle
-// (using the cycle-accurate counts). vblank/NMI fire at the exact scanline, and
-// sprite-0 hit is set when it occurs — so games that poll it for a mid-screen
-// split (a status bar over a scrolling playfield) work. A frame is 89342 dots.
+// Cycle-driven: each instruction runs, then the PPU ticks 3 dots per CPU cycle.
+// A visible scanline is drawn the moment the PPU passes it, using the scroll
+// registers as they stand then — so a mid-frame scroll change (after sprite-0
+// hit) produces a split screen. Sprites are composited on top at frame end.
 import "cpu.simp";
 import "ppu.simp";
 
-fn run_frame(c: *u8, ram: *u8, prg: *u8, prgsz: int) {
+fn run_frame(c: *u8, ram: *u8, prg: *u8, prgsz: int, fb: *u8, master: *u8) {
     let mut dots = 0;
+    let mut rendered = 0;                        // next visible scanline to draw
     while (dots < 89342) {
         let op = step(c, ram, prg, prgsz);
         let ticks = instr_cycles(ram, op) * 3;
         for (i in 0..ticks) { ppu_tick(ram); }
         dots = dots + ticks;
+        let sl = rd16(ram, 0x0812);
+        while (rendered < sl && rendered < 240) {
+            render_scanline(fb, ram, master, rendered);
+            rendered = rendered + 1;
+        }
         if (rd(ram, 0x080A) == 1) {              // NMI raised during this instruction
             wr(ram, 0x080A, 0);
             nmi(c, ram, prg, prgsz);
         }
     }
+    while (rendered < 240) {                     // any trailing lines
+        render_scanline(fb, ram, master, rendered);
+        rendered = rendered + 1;
+    }
+    render_sprites(fb, ram, master);             // sprites over the background
 }

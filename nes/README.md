@@ -132,9 +132,13 @@ scanline, and **sprite-0 hit** is set when sprite 0 overlaps the background — 
 games that poll it for a status-bar/playfield split no longer hang. The working
 ROMs still render correctly under the new timing.
 
-The last piece for scrolling games (SMB included) is **per-scanline background
-rendering**: drawing each scanline with the scroll register value *at that
-scanline*, so a split screen shows a fixed bar over a scrolling field. Today the
-renderer draws one frame from the final nametable state, so scrolling games
-(e.g. *Alter Ego*) don't display yet. After that: more **mappers**
-(MMC1/UxROM/MMC3) and the **APU** for sound.
+**Per-scanline background rendering:** `run_frame` now draws each scanline the
+moment the PPU passes it, using the scroll registers *at that line* — so a
+mid-frame scroll change (after sprite-0 hit) makes a split screen (fixed bar
+over a scrolling field), reading across two nametables horizontally. Working
+ROMs still render correctly.
+
+The remaining accuracy layer is the full **loopy `v`/`t` scroll registers**:
+games that set scroll through `$2006` (fine scrolling, vertical nametables) —
+including SMB and *Alter Ego* — need it before their playfields display. After
+that: more **mappers** (MMC1/UxROM/MMC3) and the **APU** for sound.

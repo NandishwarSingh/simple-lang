@@ -223,6 +223,38 @@ fn render_sprites(fb: *u8, ram: *u8, master: *u8) {
     }
 }
 
+// Render one background scanline into fb using the scroll registers as they
+// are right now — called as the running PPU passes each line, so a mid-frame
+// scroll change (after sprite-0 hit) makes a split screen. Handles horizontal
+// scroll across two nametables (NT0 $2000, NT1 $2400) plus vertical scroll.
+fn render_scanline(fb: *u8, ram: *u8, master: *u8, sl: int) {
+    let bgPat = 0x1000 + 0x1000 * ((rd(ram, 0x0800) >> 4) & 1);
+    let sx = rd(ram, 0x0808) + ((rd(ram, 0x0800) & 1) * 256);    // horizontal 0..511
+    let sy = rd(ram, 0x0809);                                    // vertical
+    let palBase = 0x4F00;
+    let wy = (sl + sy) % 240;
+    let ty = wy / 8;
+    let fy = wy % 8;
+    for (px in 0..256) {
+        let wx = (px + sx) & 0x1FF;                              // world x 0..511
+        let ntBase = 0x3000 + (wx / 256) * 0x400;               // NT0 or NT1
+        let tx = (wx % 256) / 8;
+        let tile = rd(ram, ntBase + ty * 32 + tx);
+        let attr = rd(ram, ntBase + 0x3C0 + (ty / 4) * 8 + (tx / 4));
+        let palidx = (attr >> (((ty & 2) << 1) | (tx & 2))) & 3;
+        let tb = bgPat + tile * 16;
+        let bit = 7 - (wx % 8);
+        let ci = (((rd(ram, tb + 8 + fy) >> bit) & 1) << 1) | ((rd(ram, tb + fy) >> bit) & 1);
+        let mut pe = rd(ram, palBase);
+        if (ci != 0) { pe = rd(ram, palBase + palidx * 4 + ci); }
+        pe = pe & 0x3F;
+        let o = (sl * 256 + px) * 3;
+        wr(fb, o + 0, rd(master, pe * 3 + 0));
+        wr(fb, o + 1, rd(master, pe * 3 + 1));
+        wr(fb, o + 2, rd(master, pe * 3 + 2));
+    }
+}
+
 // write a 256x240 RGB framebuffer as a P3 PPM to stdout.
 fn write_ppm(fb: *u8) {
     print("P3");

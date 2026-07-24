@@ -24,13 +24,11 @@ fn main() {
     let cpu = malloc(8);
     reset(cpu, ram, prg, prgsz);
 
+    let master = master_palette();
+    let fb = malloc(184320);
     let mut frames = 4;
     if (argc() > 2) { frames = int(arg(2)); }
     if (argc() > 3) { set_buttons(ram, int(arg(3))); }   // held button mask (A=1 B=2 Sel=4 Start=8 ...)
-    for (f in 0..frames) { run_frame(cpu, ram, prg, prgsz); }
-
-    let master = master_palette();
-    let fb = malloc(184320);
-    render_frame(fb, ram, master);
+    for (f in 0..frames) { run_frame(cpu, ram, prg, prgsz, fb, master); }
     write_ppm(fb);
 }
