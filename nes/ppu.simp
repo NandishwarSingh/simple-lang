@@ -223,28 +223,51 @@ fn render_sprites(fb: *u8, ram: *u8, master: *u8) {
     }
 }
 
-// Render one background scanline into fb using the scroll registers as they
-// are right now — called as the running PPU passes each line, so a mid-frame
-// scroll change (after sprite-0 hit) makes a split screen. Handles horizontal
-// scroll across two nametables (NT0 $2000, NT1 $2400) plus vertical scroll.
+// ---- loopy scroll register management (v at 0x0805, t at 0x0815, x 0x0817) --
+fn copy_vt(ram: *u8) { wr16(ram, 0x0805, rd16(ram, 0x0815)); }          // v = t
+fn reload_h(ram: *u8) {                                                  // v horiz = t horiz
+    wr16(ram, 0x0805, (rd16(ram, 0x0805) & 0x7BE0) | (rd16(ram, 0x0815) & 0x041F));
+}
+fn inc_v_y(ram: *u8) {                                                   // advance v one scanline
+    let v = rd16(ram, 0x0805);
+    let mut fy = (v >> 12) & 7;
+    let mut cy = (v >> 5) & 0x1F;
+    let mut ny = (v >> 11) & 1;
+    if (fy < 7) { fy = fy + 1; }
+    else {
+        fy = 0;
+        if (cy == 29) { cy = 0; ny = 1 - ny; }
+        else if (cy == 31) { cy = 0; }
+        else { cy = cy + 1; }
+    }
+    wr16(ram, 0x0805, (v & 0x041F) | (fy << 12) | (ny << 11) | (cy << 5));
+}
+
+// Render one background scanline into fb from the loopy v register (coarse/fine
+// X+Y and nametable select) — called as the running PPU passes each line, so a
+// mid-frame scroll change makes a split screen. Reads across all four logical
+// nametables ($2000/$2400/$2800/$2C00) with horizontal wrap.
 fn render_scanline(fb: *u8, ram: *u8, master: *u8, sl: int) {
+    let v = rd16(ram, 0x0805);
+    let fineX = rd(ram, 0x0817);
+    let coarseX0 = v & 0x1F;
+    let coarseY = (v >> 5) & 0x1F;
+    let fineY = (v >> 12) & 7;
+    let nt0 = (v >> 10) & 3;
     let bgPat = 0x1000 + 0x1000 * ((rd(ram, 0x0800) >> 4) & 1);
-    let sx = rd(ram, 0x0808) + ((rd(ram, 0x0800) & 1) * 256);    // horizontal 0..511
-    let sy = rd(ram, 0x0809);                                    // vertical
     let palBase = 0x4F00;
-    let wy = (sl + sy) % 240;
-    let ty = wy / 8;
-    let fy = wy % 8;
     for (px in 0..256) {
-        let wx = (px + sx) & 0x1FF;                              // world x 0..511
-        let ntBase = 0x3000 + (wx / 256) * 0x400;               // NT0 or NT1
-        let tx = (wx % 256) / 8;
-        let tile = rd(ram, ntBase + ty * 32 + tx);
-        let attr = rd(ram, ntBase + 0x3C0 + (ty / 4) * 8 + (tx / 4));
-        let palidx = (attr >> (((ty & 2) << 1) | (tx & 2))) & 3;
+        let fx = fineX + px;
+        let mut tcx = coarseX0 + (fx >> 3);
+        let mut ntx = nt0 & 1;
+        if (tcx >= 32) { tcx = tcx - 32; ntx = 1 - ntx; }
+        let ntBase = 0x3000 + (((nt0 >> 1) & 1) * 2 + ntx) * 0x400;
+        let tile = rd(ram, ntBase + coarseY * 32 + tcx);
+        let attr = rd(ram, ntBase + 0x3C0 + (coarseY / 4) * 8 + (tcx / 4));
+        let palidx = (attr >> (((coarseY & 2) << 1) | (tcx & 2))) & 3;
         let tb = bgPat + tile * 16;
-        let bit = 7 - (wx % 8);
-        let ci = (((rd(ram, tb + 8 + fy) >> bit) & 1) << 1) | ((rd(ram, tb + fy) >> bit) & 1);
+        let bit = 7 - (fx & 7);
+        let ci = (((rd(ram, tb + 8 + fineY) >> bit) & 1) << 1) | ((rd(ram, tb + fineY) >> bit) & 1);
         let mut pe = rd(ram, palBase);
         if (ci != 0) { pe = rd(ram, palBase + palidx * 4 + ci); }
         pe = pe & 0x3F;

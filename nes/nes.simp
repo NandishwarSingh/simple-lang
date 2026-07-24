@@ -20,6 +20,7 @@ fn main() {
     for (i in 0..20480) { wr(ram, i, 0); }
     init_cycles(ram);
     for (i in 0..chrsz) { wr(ram, 0x1000 + i, rd(chr, i)); }   // CHR -> PPU pattern memory
+    if (chrsz == 0) { wr(ram, 0x081A, 1); }                    // no CHR-ROM -> CHR-RAM (writable)
 
     let cpu = malloc(8);
     reset(cpu, ram, prg, prgsz);

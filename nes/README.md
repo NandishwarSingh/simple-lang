@@ -132,13 +132,15 @@ scanline, and **sprite-0 hit** is set when sprite 0 overlaps the background — 
 games that poll it for a status-bar/playfield split no longer hang. The working
 ROMs still render correctly under the new timing.
 
-**Per-scanline background rendering:** `run_frame` now draws each scanline the
-moment the PPU passes it, using the scroll registers *at that line* — so a
-mid-frame scroll change (after sprite-0 hit) makes a split screen (fixed bar
-over a scrolling field), reading across two nametables horizontally. Working
-ROMs still render correctly.
+**Full loopy `v`/`t`/`x`/`w` scroll + per-scanline rendering:** `$2000`/`$2005`/
+`$2006` update the scroll registers exactly (coarse/fine X+Y, nametable select,
+write latch); `run_frame` copies `v`←`t` at frame start, reloads horizontal each
+scanline, and increments the Y address per line, so each scanline is drawn with
+its own scroll. Plus a fix that mattered: **CHR-ROM is read-only** — a game
+clearing all of VRAM must not erase the pattern tables (only CHR-RAM carts
+allow `$0000`-`$1FFF` writes).
 
-The remaining accuracy layer is the full **loopy `v`/`t` scroll registers**:
-games that set scroll through `$2006` (fine scrolling, vertical nametables) —
-including SMB and *Alter Ego* — need it before their playfields display. After
-that: more **mappers** (MMC1/UxROM/MMC3) and the **APU** for sound.
+**Result: a real NES game runs.** A freely-licensed NROM game boots through the
+intro to its title screen and **responds to the controller** (input changes the
+screen) — CPU, PPU rendering, scroll, and input all working together on real
+software. Next: more **mappers** (MMC1/UxROM/MMC3) and the **APU** for sound.

@@ -109,25 +109,49 @@ fn buswr(ram: *u8, addr: int, v: int) {
     if (a < 0x2000) { wr(ram, a & 0x07FF, v); return; }
     if (a < 0x4000) {                                        // PPU registers
         let reg = a & 7;
-        if (reg == 0) { wr(ram, 0x0800, v); return; }       // PPUCTRL
+        if (reg == 0) {                                     // PPUCTRL
+            wr(ram, 0x0800, v);
+            let t = rd16(ram, 0x0815);                      // t nametable bits (10-11)
+            wr16(ram, 0x0815, (t & 0xF3FF) | ((v & 3) << 10));
+            return;
+        }
         if (reg == 1) { wr(ram, 0x0801, v); return; }       // PPUMASK
         if (reg == 3) { wr(ram, 0x0803, v); return; }       // OAMADDR
         if (reg == 4) {                                     // OAMDATA
             let oa = rd(ram, 0x0803);
             wr(ram, 0x0900 + oa, v); wr(ram, 0x0803, (oa + 1) & 0xFF); return;
         }
-        if (reg == 5) {                                     // PPUSCROLL (2 writes)
-            if (rd(ram, 0x0804) == 0) { wr(ram, 0x0808, v); wr(ram, 0x0804, 1); }
-            else { wr(ram, 0x0809, v); wr(ram, 0x0804, 0); }
+        if (reg == 5) {                                     // PPUSCROLL — loopy t/x
+            let t = rd16(ram, 0x0815);
+            if (rd(ram, 0x0804) == 0) {                     // fine X + coarse X
+                wr16(ram, 0x0815, (t & 0xFFE0) | (v >> 3));
+                wr(ram, 0x0817, v & 7);
+                wr(ram, 0x0804, 1);
+            } else {                                        // fine Y + coarse Y
+                wr16(ram, 0x0815, (t & 0x8C1F) | ((v & 7) << 12) | ((v & 0xF8) << 2));
+                wr(ram, 0x0804, 0);
+            }
             return;
         }
-        if (reg == 6) {                                     // PPUADDR (high then low)
-            if (rd(ram, 0x0804) == 0) { wr(ram, 0x0806, v & 0x3F); wr(ram, 0x0804, 1); }
-            else { wr(ram, 0x0805, v); wr(ram, 0x0804, 0); }
+        if (reg == 6) {                                     // PPUADDR — loopy t, then v=t
+            let t = rd16(ram, 0x0815);
+            if (rd(ram, 0x0804) == 0) {                     // high 6 bits
+                wr16(ram, 0x0815, (t & 0x00FF) | ((v & 0x3F) << 8));
+                wr(ram, 0x0804, 1);
+            } else {                                        // low 8 bits, then v = t
+                let nt = (t & 0xFF00) | v;
+                wr16(ram, 0x0815, nt);
+                wr16(ram, 0x0805, nt);
+                wr(ram, 0x0804, 0);
+            }
             return;
         }
         if (reg == 7) {                                     // PPUDATA write
-            wr(ram, 0x1000 + ppu_vaddr(ram), v);
+            let pa = ppu_vaddr(ram);
+            // $0000-$1FFF is CHR: writable only if the cart has CHR-RAM
+            // (0x081A). CHR-ROM is read-only — a game clearing VRAM must not
+            // erase the pattern tables.
+            if (pa >= 0x2000 || rd(ram, 0x081A) == 1) { wr(ram, 0x1000 + pa, v); }
             ppu_bump(ram);
             return;
         }

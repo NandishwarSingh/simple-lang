@@ -50,6 +50,7 @@ fn main() {
     for (i in 0..20480) { wr(ram, i, 0); }
     init_cycles(ram);
     for (i in 0..chrsz) { wr(ram, 0x1000 + i, rd(chr, i)); }
+    if (chrsz == 0) { wr(ram, 0x081A, 1); }                    // CHR-RAM if no CHR-ROM
     let cpu = malloc(8);
     reset(cpu, ram, prg, prgsz);
     let master = master_palette();

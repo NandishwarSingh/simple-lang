@@ -9,6 +9,7 @@ import "cpu.simp";
 import "ppu.simp";
 
 fn run_frame(c: *u8, ram: *u8, prg: *u8, prgsz: int, fb: *u8, master: *u8) {
+    if ((rd(ram, 0x0801) & 0x18) != 0) { copy_vt(ram); }   // v = t at frame start
     let mut dots = 0;
     let mut rendered = 0;                        // next visible scanline to draw
     while (dots < 89342) {
@@ -18,7 +19,11 @@ fn run_frame(c: *u8, ram: *u8, prg: *u8, prgsz: int, fb: *u8, master: *u8) {
         dots = dots + ticks;
         let sl = rd16(ram, 0x0812);
         while (rendered < sl && rendered < 240) {
-            render_scanline(fb, ram, master, rendered);
+            if ((rd(ram, 0x0801) & 0x18) != 0) {  // rendering enabled
+                reload_h(ram);                    // v horiz = t horiz (per scanline)
+                render_scanline(fb, ram, master, rendered);
+                inc_v_y(ram);                     // advance to next line
+            }
             rendered = rendered + 1;
         }
         if (rd(ram, 0x080A) == 1) {              // NMI raised during this instruction
@@ -26,8 +31,12 @@ fn run_frame(c: *u8, ram: *u8, prg: *u8, prgsz: int, fb: *u8, master: *u8) {
             nmi(c, ram, prg, prgsz);
         }
     }
-    while (rendered < 240) {                     // any trailing lines
-        render_scanline(fb, ram, master, rendered);
+    while (rendered < 240) {
+        if ((rd(ram, 0x0801) & 0x18) != 0) {
+            reload_h(ram);
+            render_scanline(fb, ram, master, rendered);
+            inc_v_y(ram);
+        }
         rendered = rendered + 1;
     }
     render_sprites(fb, ram, master);             // sprites over the background
