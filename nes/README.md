@@ -40,7 +40,8 @@ State is split into logical pointer buffers (`cpu`, `ram`, `prg`, `chr`,
 - [ ] **PPU (2C02)** — background + sprites, scanline/dot timing, scrolling,
       sprite-0 hit, NMI on vblank. (The hard part.)
 - [ ] **Input** — the two controller shift registers (`$4016`/`$4017`).
-- [ ] **APU** — 2 pulse, triangle, noise, DMC.
+- [x] **APU** — 2 pulse, triangle, and noise channels synthesised and mixed to
+      audio; DMC (sample playback) still to come.
 - [ ] **Display / audio / input frontend** — SDL2 window (like plasma), or
       headless PPM frames for deterministic testing first.
 
@@ -49,8 +50,13 @@ State is split into logical pointer buffers (`cpu`, `ram`, `prg`, `chr`,
 | file | what |
 |------|------|
 | `cpu.simp` | the Ricoh 2A03 (6502) CPU core + CPU bus |
-| `test_cpu.simp` | hand-crafted 6502 programs that check the core |
+| `ppu.simp` | the 2C02 PPU — tile/background/sprite rendering, scroll, palette |
+| `apu.simp` | the audio unit — pulse ×2, triangle, noise → PCM samples |
+| `system.simp` | the cycle-driven CPU↔PPU lockstep frame loop |
 | `ines.simp` | iNES (`.nes`) cartridge loader |
+| `nes.simp` | headless runner (renders frames to PPM) |
+| `nes_sdl.simp` | the SDL2 window — 60 fps video, keyboard input, sound |
+| `test_cpu.simp` | hand-crafted 6502 programs that check the core |
 | `nestest.simp` | run + trace a CPU test ROM |
 
 ## Running the tests
@@ -143,4 +149,14 @@ allow `$0000`-`$1FFF` writes).
 **Result: a real NES game runs.** A freely-licensed NROM game boots through the
 intro to its title screen and **responds to the controller** (input changes the
 screen) — CPU, PPU rendering, scroll, and input all working together on real
-software. Next: more **mappers** (MMC1/UxROM/MMC3) and the **APU** for sound.
+software.
+
+**And it has sound.** `apu.simp` synthesises the two **pulse** channels, the
+**triangle**, and the **noise** channel straight from the APU registers the CPU
+writes (`$4000`-`$4015`), mixes them with the NES's (linearised) mixer, and
+`nes_sdl.simp` queues 735 signed-16 samples per frame to SDL audio at 44100 Hz.
+Phase-accumulator synthesis rather than cycle-exact — so pitches, duty, and
+channel on/off are right; envelopes and length counters are simplified, and DMC
+sample playback isn't wired yet. Verified: a 440 Hz pulse comes out as a clean
+square wave of the right frequency. Next: **DMC** + proper envelopes, and more
+**mappers** (MMC1/UxROM/MMC3) so more games load.

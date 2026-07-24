@@ -24,6 +24,13 @@ fn wr(p: *u8, off: int, v: int) {
 }
 fn rd16(p: *u8, off: int) -> int { return rd(p, off) | (rd(p, off + 1) << 8); }
 fn wr16(p: *u8, off: int, v: int) { wr(p, off, v & 0xFF); wr(p, off + 1, (v >> 8) & 0xFF); }
+fn rd32(p: *u8, off: int) -> int {
+    return rd(p, off) | (rd(p, off + 1) << 8) | (rd(p, off + 2) << 16) | (rd(p, off + 3) << 24);
+}
+fn wr32(p: *u8, off: int, v: int) {
+    wr(p, off, v & 0xFF); wr(p, off + 1, (v >> 8) & 0xFF);
+    wr(p, off + 2, (v >> 16) & 0xFF); wr(p, off + 3, (v >> 24) & 0xFF);
+}
 
 // ---- register accessors (cpu buffer) --------------------------------------
 fn getA(c: *u8) -> int { return rd(c, 0); }
@@ -167,6 +174,10 @@ fn buswr(ram: *u8, addr: int, v: int) {
         if ((v & 1) == 1) { wr(ram, 0x080C, rd(ram, 0x080B)); }  // reload shift register
         return;
     }
+    // APU: mirror the channel registers into 0x0C00.. for the mixer to read.
+    if (a >= 0x4000 && a <= 0x4013) { wr(ram, 0x0C00 + (a - 0x4000), v); return; }
+    if (a == 0x4015) { wr(ram, 0x0C15, v); return; }        // channel enable
+    if (a == 0x4017) { wr(ram, 0x0C17, v); return; }        // frame counter
 }
 
 // set controller 1's button state: bit0=A 1=B 2=Select 3=Start 4=Up 5=Down
