@@ -77,6 +77,114 @@ fn ppu_bump(ram: *u8) {
     wr(ram, 0x0805, nv & 0xFF); wr(ram, 0x0806, (nv >> 8) & 0xFF);
 }
 
+// ---- Cartridge mappers ------------------------------------------------------
+// Bank state lives in `ram` so no bus signatures change:
+//   0x081B mapper number   0x081C mirror mode   0x081D CHR-dirty flag
+//   0x0C40 UxROM PRG bank     0x0C41 MMC1 shift    0x0C42 MMC1 count
+//   0x0C43 MMC1 control       0x0C44/45 MMC1 CHR banks   0x0C46 MMC1 PRG bank
+//   0x0C47 CNROM CHR bank
+// Mirror modes: 0 horizontal, 1 vertical, 2 single-screen A, 3 single-screen B,
+// 4 four-screen. Physical VRAM is the 2KB at ram[0x3000] (nametables A and B).
+
+// Map a nametable PPU address ($2000-$2FFF) to its physical ram offset.
+fn nt_phys(ram: *u8, pa: int) -> int {
+    let nt = (pa >> 10) & 3;
+    let idx = pa & 0x3FF;
+    let mode = rd(ram, 0x081C);
+    let mut phys = nt & 1;                              // 1: vertical (A B A B)
+    if (mode == 0) { phys = (nt >> 1) & 1; }            // horizontal (A A B B)
+    else if (mode == 2) { phys = 0; }                  // single-screen A
+    else if (mode == 3) { phys = 1; }                  // single-screen B
+    else if (mode == 4) { phys = nt; }                 // four-screen (distinct)
+    return 0x3000 + phys * 0x400 + idx;
+}
+
+// Map any PPU address to a ram offset (patterns, nametables w/ mirroring, palette).
+fn ppu_off(ram: *u8, pa: int) -> int {
+    let p = pa & 0x3FFF;
+    if (p < 0x2000) { return 0x1000 + p; }             // pattern tables (CHR)
+    if (p < 0x3F00) { return nt_phys(ram, 0x2000 | (p & 0x0FFF)); }   // nametables
+    let mut pi = p & 0x1F;                             // palette $3F00-$3F1F
+    if ((pi & 0x13) == 0x10) { pi = pi - 0x10; }       // $3F10/14/18/1C mirror $3F00/...
+    return 0x4F00 + pi;
+}
+
+// Byte offset into PRG-ROM for a CPU address $8000-$FFFF, honouring the mapper.
+fn prg_off(ram: *u8, prgsz: int, a: int) -> int {
+    let mapper = rd(ram, 0x081B);
+    let off = a - 0x8000;
+    if (mapper == 2) {                                 // UxROM: switch $8000, fix last $C000
+        if (a < 0xC000) { return rd(ram, 0x0C40) * 0x4000 + (a - 0x8000); }
+        return (prgsz - 0x4000) + (a - 0xC000);
+    }
+    if (mapper == 1) {                                 // MMC1
+        let prgmode = (rd(ram, 0x0C43) >> 2) & 3;
+        let bank = rd(ram, 0x0C46) & 0x0F;
+        if (prgmode < 2) { return (bank & 0x0E) * 0x4000 + off; }   // 32KB switch
+        if (prgmode == 2) {                            // fix first $8000, switch $C000
+            if (a < 0xC000) { return a - 0x8000; }
+            return bank * 0x4000 + (a - 0xC000);
+        }
+        if (a < 0xC000) { return bank * 0x4000 + (a - 0x8000); }    // switch $8000, fix last
+        return (prgsz - 0x4000) + (a - 0xC000);
+    }
+    if (prgsz == 0x4000) { return off & 0x3FFF; }      // NROM/CNROM: 16KB mirrored / 32KB
+    return off;
+}
+
+// Handle a CPU write to $8000-$FFFF: mapper register / serial port.
+fn mapper_write(ram: *u8, a: int, v: int) {
+    let mapper = rd(ram, 0x081B);
+    if (mapper == 2) { wr(ram, 0x0C40, v & 0x0F); return; }         // UxROM PRG select
+    if (mapper == 3) { wr(ram, 0x0C47, v & 3); wr(ram, 0x081D, 1); return; }  // CNROM CHR
+    if (mapper == 1) {                                             // MMC1 serial port
+        if ((v & 0x80) != 0) {                                    // reset
+            wr(ram, 0x0C41, 0); wr(ram, 0x0C42, 0);
+            wr(ram, 0x0C43, rd(ram, 0x0C43) | 0x0C);
+            return;
+        }
+        let sh = (rd(ram, 0x0C41) >> 1) | ((v & 1) << 4);         // shift in bit0, LSB first
+        let cnt = rd(ram, 0x0C42) + 1;
+        if (cnt < 5) { wr(ram, 0x0C41, sh); wr(ram, 0x0C42, cnt); return; }
+        let regsel = (a >> 13) & 3;                               // 5th write commits
+        if (regsel == 0) {                                        // control (+ mirroring)
+            wr(ram, 0x0C43, sh);
+            let m = sh & 3;
+            if (m == 0) { wr(ram, 0x081C, 2); }
+            else if (m == 1) { wr(ram, 0x081C, 3); }
+            else if (m == 2) { wr(ram, 0x081C, 1); }
+            else { wr(ram, 0x081C, 0); }
+        }
+        else if (regsel == 1) { wr(ram, 0x0C44, sh); wr(ram, 0x081D, 1); }   // CHR bank 0
+        else if (regsel == 2) { wr(ram, 0x0C45, sh); wr(ram, 0x081D, 1); }   // CHR bank 1
+        else { wr(ram, 0x0C46, sh & 0x0F); }                                 // PRG bank
+        wr(ram, 0x0C41, 0); wr(ram, 0x0C42, 0);
+        return;
+    }
+}
+
+// Recopy the active CHR bank(s) from ROM into the pattern-table window at
+// ram[0x1000]. Called when the CHR-dirty flag is set (CHR-ROM carts only).
+fn chr_update(ram: *u8, chr: *u8, chrsz: int) {
+    let mapper = rd(ram, 0x081B);
+    if (mapper == 3) {                                            // CNROM: one 8KB bank
+        let b = (rd(ram, 0x0C47) * 0x2000) % chrsz;
+        for (i in 0..0x2000) { wr(ram, 0x1000 + i, rd(chr, (b + i) % chrsz)); }
+        return;
+    }
+    if (mapper == 1) {                                            // MMC1: 8KB or 2x4KB
+        if ((rd(ram, 0x0C43) & 0x10) == 0) {                     // 8KB (ignore low bit)
+            let b = ((rd(ram, 0x0C44) & 0x1E) * 0x1000) % chrsz;
+            for (i in 0..0x2000) { wr(ram, 0x1000 + i, rd(chr, (b + i) % chrsz)); }
+        } else {                                                 // two independent 4KB
+            let b0 = ((rd(ram, 0x0C44) & 0x1F) * 0x1000) % chrsz;
+            let b1 = ((rd(ram, 0x0C45) & 0x1F) * 0x1000) % chrsz;
+            for (i in 0..0x1000) { wr(ram, 0x1000 + i, rd(chr, (b0 + i) % chrsz)); }
+            for (i in 0..0x1000) { wr(ram, 0x2000 + i, rd(chr, (b1 + i) % chrsz)); }
+        }
+    }
+}
+
 fn busrd(ram: *u8, prg: *u8, prgsz: int, addr: int) -> int {
     let a = addr & 0xFFFF;
     if (a < 0x2000) { return rd(ram, a & 0x07FF); }
@@ -90,7 +198,7 @@ fn busrd(ram: *u8, prg: *u8, prgsz: int, addr: int) -> int {
         }
         if (reg == 7) {                                     // PPUDATA (buffered outside palette)
             let pa = ppu_vaddr(ram);
-            let val = rd(ram, 0x1000 + pa);
+            let val = rd(ram, ppu_off(ram, pa));
             let mut ret = val;
             if (pa < 0x3F00) { ret = rd(ram, 0x0807); wr(ram, 0x0807, val); }
             ppu_bump(ram);
@@ -104,11 +212,7 @@ fn busrd(ram: *u8, prg: *u8, prgsz: int, addr: int) -> int {
         wr(ram, 0x080C, (sr >> 1) | 0x80);                 // shift out (bit0), fill 1s
         return sr & 1;
     }
-    if (a >= 0x8000) {
-        let off = a - 0x8000;
-        if (prgsz == 0x4000) { return rd(prg, off & 0x3FFF); }   // 16KB, mirrored
-        return rd(prg, off);                                     // 32KB
-    }
+    if (a >= 0x8000) { return rd(prg, prg_off(ram, prgsz, a) % prgsz); }
     return 0;                                                    // APU/IO: later
 }
 fn buswr(ram: *u8, addr: int, v: int) {
@@ -155,10 +259,14 @@ fn buswr(ram: *u8, addr: int, v: int) {
         }
         if (reg == 7) {                                     // PPUDATA write
             let pa = ppu_vaddr(ram);
-            // $0000-$1FFF is CHR: writable only if the cart has CHR-RAM
-            // (0x081A). CHR-ROM is read-only — a game clearing VRAM must not
-            // erase the pattern tables.
-            if (pa >= 0x2000 || rd(ram, 0x081A) == 1) { wr(ram, 0x1000 + pa, v); }
+            // $0000-$1FFF is CHR: writable only on CHR-RAM carts (0x081A) —
+            // CHR-ROM is read-only. Nametables/palette route through ppu_off,
+            // which applies the cart's (or MMC1's) nametable mirroring.
+            if ((pa & 0x3FFF) < 0x2000) {
+                if (rd(ram, 0x081A) == 1) { wr(ram, 0x1000 + (pa & 0x3FFF), v); }
+            } else {
+                wr(ram, ppu_off(ram, pa), v);
+            }
             ppu_bump(ram);
             return;
         }
@@ -178,6 +286,7 @@ fn buswr(ram: *u8, addr: int, v: int) {
     if (a >= 0x4000 && a <= 0x4013) { wr(ram, 0x0C00 + (a - 0x4000), v); return; }
     if (a == 0x4015) { wr(ram, 0x0C15, v); return; }        // channel enable
     if (a == 0x4017) { wr(ram, 0x0C17, v); return; }        // frame counter
+    if (a >= 0x8000) { mapper_write(ram, a, v); return; }   // cartridge mapper
 }
 
 // set controller 1's button state: bit0=A 1=B 2=Select 3=Start 4=Up 5=Down

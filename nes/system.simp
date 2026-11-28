@@ -8,7 +8,10 @@
 import "cpu.simp";
 import "ppu.simp";
 
-fn run_frame(c: *u8, ram: *u8, prg: *u8, prgsz: int, fb: *u8, master: *u8) {
+fn run_frame(c: *u8, ram: *u8, prg: *u8, prgsz: int, chr: *u8, chrsz: int, fb: *u8, master: *u8) {
+    if (rd(ram, 0x081D) == 1 && chrsz > 0) {               // CHR bank switched: recopy
+        chr_update(ram, chr, chrsz); wr(ram, 0x081D, 0);
+    }
     if ((rd(ram, 0x0801) & 0x18) != 0) { copy_vt(ram); }   // v = t at frame start
     let mut dots = 0;
     let mut rendered = 0;                        // next visible scanline to draw

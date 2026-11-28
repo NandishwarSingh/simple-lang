@@ -9,7 +9,7 @@ import "ines.simp";
 import "ppu.simp";
 
 fn main() {
-    let (prg, prgsz, chr, chrsz, mapper) = load_rom(arg(1));
+    let (prg, prgsz, chr, chrsz, mapper, mir) = load_rom(arg(1));
     if (mapper < 0) { print("could not load ROM"); exit(1); }
     if (chrsz == 0) { print("ROM has no CHR-ROM"); exit(1); }
 

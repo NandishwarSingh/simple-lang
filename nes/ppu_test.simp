@@ -11,7 +11,7 @@ import "ines.simp";
 import "ppu.simp";
 
 fn main() {
-    let (romprg, rps, chr, chrsz, mapper) = load_rom(arg(1));
+    let (romprg, rps, chr, chrsz, mapper, mir) = load_rom(arg(1));
     if (mapper < 0 || chrsz == 0) { print("need a .nes with CHR-ROM"); exit(1); }
 
     let ram = malloc(20480);

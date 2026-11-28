@@ -261,7 +261,8 @@ fn render_scanline(fb: *u8, ram: *u8, master: *u8, sl: int) {
         let mut tcx = coarseX0 + (fx >> 3);
         let mut ntx = nt0 & 1;
         if (tcx >= 32) { tcx = tcx - 32; ntx = 1 - ntx; }
-        let ntBase = 0x3000 + (((nt0 >> 1) & 1) * 2 + ntx) * 0x400;
+        let ntnum = (((nt0 >> 1) & 1) << 1) | ntx;
+        let ntBase = nt_phys(ram, 0x2000 | (ntnum << 10));
         let tile = rd(ram, ntBase + coarseY * 32 + tcx);
         let attr = rd(ram, ntBase + 0x3C0 + (coarseY / 4) * 8 + (tcx / 4));
         let palidx = (attr >> (((coarseY & 2) << 1) | (tcx & 2))) & 3;

@@ -13,14 +13,18 @@ import "ppu.simp";
 import "system.simp";
 
 fn main() {
-    let (prg, prgsz, chr, chrsz, mapper) = load_rom(arg(1));
+    let (prg, prgsz, chr, chrsz, mapper, mirror) = load_rom(arg(1));
     if (mapper < 0) { print("could not load ROM"); exit(1); }
 
     let ram = malloc(20480);
     for (i in 0..20480) { wr(ram, i, 0); }
     init_cycles(ram);
-    for (i in 0..chrsz) { wr(ram, 0x1000 + i, rd(chr, i)); }   // CHR -> PPU pattern memory
+    wr(ram, 0x081B, mapper);                                   // cartridge mapper
+    wr(ram, 0x081C, mirror);                                   // nametable mirroring
+    let mut cap = chrsz; if (cap > 0x2000) { cap = 0x2000; }   // first 8KB of CHR
+    for (i in 0..cap) { wr(ram, 0x1000 + i, rd(chr, i)); }     // CHR -> pattern memory
     if (chrsz == 0) { wr(ram, 0x081A, 1); }                    // no CHR-ROM -> CHR-RAM (writable)
+    wr(ram, 0x081D, 1);                                        // force initial CHR bank copy
 
     let cpu = malloc(8);
     reset(cpu, ram, prg, prgsz);
@@ -30,6 +34,6 @@ fn main() {
     let mut frames = 4;
     if (argc() > 2) { frames = int(arg(2)); }
     if (argc() > 3) { set_buttons(ram, int(arg(3))); }   // held button mask (A=1 B=2 Sel=4 Start=8 ...)
-    for (f in 0..frames) { run_frame(cpu, ram, prg, prgsz, fb, master); }
+    for (f in 0..frames) { run_frame(cpu, ram, prg, prgsz, chr, chrsz, fb, master); }
     write_ppm(fb);
 }

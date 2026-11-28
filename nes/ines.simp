@@ -5,19 +5,22 @@
 // then PRG-ROM, then CHR-ROM.
 import "cpu.simp";
 
-// returns (prg, prgsz, chr, chrsz, mapper). mapper < 0 signals a load error.
-fn load_rom(path: str) -> (*u8, int, *u8, int, int) {
+// returns (prg, prgsz, chr, chrsz, mapper, mirror). mapper < 0 = load error.
+// mirror: 0 horizontal, 1 vertical, 4 four-screen (from iNES flag6).
+fn load_rom(path: str) -> (*u8, int, *u8, int, int, int) {
     let (data, e) = read_file(path);
-    if (e != ok) { return malloc(1), 0, malloc(1), 0, 0 - 1; }
+    if (e != ok) { return malloc(1), 0, malloc(1), 0, 0 - 1, 0; }
     let n = len(data);
-    if (n < 16) { return malloc(1), 0, malloc(1), 0, 0 - 2; }
+    if (n < 16) { return malloc(1), 0, malloc(1), 0, 0 - 2, 0; }
     if (data[0] != 78 || data[1] != 69 || data[2] != 83 || data[3] != 26) {
-        return malloc(1), 0, malloc(1), 0, 0 - 3;    // not "NES\x1A"
+        return malloc(1), 0, malloc(1), 0, 0 - 3, 0;    // not "NES\x1A"
     }
     let prgbanks = data[4];
     let chrbanks = data[5];
     let flag6 = data[6];
     let mapper = ((data[7] & 0xF0) | ((flag6 >> 4) & 0x0F)) & 0xFF;
+    let mut mirror = flag6 & 1;                          // 0 horizontal, 1 vertical
+    if (((flag6 >> 3) & 1) == 1) { mirror = 4; }         // four-screen VRAM
     let prgsz = prgbanks * 16384;
     let chrsz = chrbanks * 8192;
     let mut off = 16;
@@ -27,5 +30,5 @@ fn load_rom(path: str) -> (*u8, int, *u8, int, int) {
     for (i in 0..prgsz) { wr(prg, i, data[off + i]); }
     let chr = malloc(u64(chrsz + 1));                    // +1: 0-bank ROMs
     for (i in 0..chrsz) { wr(chr, i, data[off + prgsz + i]); }
-    return prg, prgsz, chr, chrsz, mapper;
+    return prg, prgsz, chr, chrsz, mapper, mirror;
 }

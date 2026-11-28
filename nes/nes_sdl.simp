@@ -47,14 +47,18 @@ fn btn_bit(sc: int) -> int {
 }
 
 fn main() {
-    let (prg, prgsz, chr, chrsz, mapper) = load_rom(arg(1));
+    let (prg, prgsz, chr, chrsz, mapper, mirror) = load_rom(arg(1));
     if (mapper < 0) { print("could not load ROM"); exit(1); }
 
     let ram = malloc(20480);
     for (i in 0..20480) { wr(ram, i, 0); }
     init_cycles(ram);
-    for (i in 0..chrsz) { wr(ram, 0x1000 + i, rd(chr, i)); }
+    wr(ram, 0x081B, mapper);                                   // cartridge mapper
+    wr(ram, 0x081C, mirror);                                   // nametable mirroring
+    let mut cap = chrsz; if (cap > 0x2000) { cap = 0x2000; }   // first 8KB of CHR
+    for (i in 0..cap) { wr(ram, 0x1000 + i, rd(chr, i)); }
     if (chrsz == 0) { wr(ram, 0x081A, 1); }                    // CHR-RAM if no CHR-ROM
+    wr(ram, 0x081D, 1);                                        // force initial CHR bank copy
     let cpu = malloc(8);
     reset(cpu, ram, prg, prgsz);
     let master = master_palette();
@@ -106,7 +110,7 @@ fn main() {
         set_buttons(ram, buttons);
 
         // ---- one frame ----
-        run_frame(cpu, ram, prg, prgsz, fb, master);
+        run_frame(cpu, ram, prg, prgsz, chr, chrsz, fb, master);
         for (i in 0..61440) {
             px[i] = argb(rd(fb, i * 3), rd(fb, i * 3 + 1), rd(fb, i * 3 + 2));
         }
