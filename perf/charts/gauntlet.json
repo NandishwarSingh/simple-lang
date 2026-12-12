@@ -1,0 +1,35 @@
+{
+ "unit": "s",
+ "ours": "Simple",
+ "source": "perf/results/v0.95-2026-12.md",
+ "rows": [
+  {
+   "name": "Rust",
+   "value": 0.28
+  },
+  {
+   "name": "Simple",
+   "value": 0.42
+  },
+  {
+   "name": "C++",
+   "value": 0.44
+  },
+  {
+   "name": "C",
+   "value": 0.45
+  },
+  {
+   "name": "Zig",
+   "value": 0.46
+  },
+  {
+   "name": "Swift",
+   "value": 0.53
+  },
+  {
+   "name": "Go",
+   "value": 0.76
+  }
+ ]
+}

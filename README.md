@@ -1,228 +1,154 @@
 # Simple
 
-A small systems programming language that compiles to real native executables.
-Files end in `.simp`.
+A small systems programming language that compiles `.simp` files to native
+executables. Memory is freed by reference counting (no garbage collector),
+threads talk only through channels, errors are values, and the compiler carries
+its own embedded backend.
 
-```
-// examples/hello.simp
+[The book](docs/book/README.md) · [Compiler internals](docs/internals/README.md) · [Spec](docs/spec.md) · [Performance lab](perf/README.md)
+
+<p align="center">
+  <img src="docs/images/raytracer.png" width="400" alt="Ray-traced scene: red, green and glass spheres with reflections and soft shadows on a grey floor under a blue sky">
+</p>
+
+<p align="center"><i>Rendered by <a href="examples/raytracer_pure.simp">examples/raytracer_pure.simp</a>: 270 lines of Simple, no C and no libraries, a pool of worker threads. 0.49 s on an Apple M5.</i></p>
+
+```console
+$ cat examples/hello.simp
 fn main() {
     print("hello, world");
 }
-```
-
-```
 $ ./simplec run examples/hello.simp
 hello, world
 ```
 
-## Design goals
+## Build
 
-- **Easy, high-level syntax** — if you can read C or JavaScript, you can read Simple
-- **No OOP, no magic** — functions and data, nothing else
-- **Native binaries** — no VM, no interpreter, no garbage collector
-- **Memory that manages itself** — ARC frees heap values the instant their
-  last user is done: no GC pauses, no leaks (`leaks` verified), nothing to learn
-- **Concurrency as easy as Go** — `spawn` + channels, and data races are
-  *unwritable*: threads never share memory, by construction
-- **Bare-metal capable** *(planned)* — `unsafe` blocks, raw pointers, freestanding mode
+Needs a C++17 compiler and `make`. The backend ([QBE](https://c9x.me/compile/),
+MIT) is embedded in `src/qbe/`, so there is nothing else to install; `cc`
+assembles and links the programs you compile.
 
-## Documentation
-
-- **[AI guide](AI_GUIDE.md)** — a compact, rules-first reference for generating Simple code with an AI assistant (Claude, Cursor, etc.) — drop it into your project's AI context
-- **[The Simple book](docs/book/README.md)** — learn the language from zero (start here)
-- **[Compiler internals](docs/internals/README.md)** — how `simplec` works, stage by stage
-- **[Language spec](docs/spec.md)** — the formal design document and roadmap
-- **[Performance lab](perf/README.md)** — Simple vs C, C++, Rust, Go, Zig, Swift — run `make bench` after every version; reports live in `perf/results/`
-- **[Bootstrapping analysis](docs/bootstrapping.md)** — what self-hosting requires and when it becomes possible
-- **[Optimization plan](docs/optimization-plan.md)** — the ranked work queue: every known optimization scored by effect, effort, and what Simple's design makes cheap
-
-Both books are updated in the same commit as any language or compiler change.
-
-## The pipeline
-
-```
-source (.simp)
-  → Lexer                     src/lexer.cpp      ✅
-  → Parser → AST              src/parser.cpp     ✅
-  → Type checking             src/sema.cpp       ✅
-  → MIR + optimization passes src/codegen.cpp    ✅
-    (inlining, strength reduction, const-fold + DCE, auto-vectorization
-     — always on; --no-opt to disable)
-  → QBE IR                    src/codegen.cpp    ✅
-  → QBE → assembly            (external: qbe)    ✅
-  → assemble + link           (via cc)           ✅
-  → native executable
+```sh
+make          # builds ./simplec
+make test     # compiles and runs every example and checks its output
 ```
 
-[QBE](https://c9x.me/compile/) is a small, readable compiler backend (~9k lines,
-MIT) that does register allocation and instruction selection. Since v0.55 it is
-**embedded in `simplec`** (`src/qbe/`) rather than shelled out to, and carries our
-own ARM64 patches — immediate operands, `csel` if-conversion, `tst` — all marked
-`simple(v0.55)`. `simplec` is one binary; `cc` assembles and links the output.
-
-## Building
-
-Requires a C++17 compiler and `make`. The QBE backend is embedded in
-`src/qbe/` (MIT) and compiles into `simplec`, so there is nothing else to
-install — `cc` is used to assemble and link the programs you compile.
-
-```
-make            # builds ./simplec
-make test       # compiles + runs every example, checks output
+```sh
+./simplec program.simp                 # compile to ./program (keeps program.ssa and program.s)
+./simplec program.simp -o out          # choose the output name
+./simplec run program.simp             # compile and run
+./simplec program.simp --emit-ssa      # print the QBE IR
+./simplec program.simp --no-opt        # skip the optimizer
+./simplec program.simp --target amd64_sysv
 ```
 
-## Using the compiler
-
-```
-./simplec program.simp            # compile → ./program (plus program.ssa, program.s)
-./simplec program.simp -o out     # choose output name
-./simplec run program.simp        # compile and run immediately
-./simplec program.simp --emit-ssa # print the generated QBE IR
-./simplec program.simp --no-opt   # skip the optimizer (debugging)
-./simplec program.simp --tokens   # print the token stream (debug)
-./simplec program.simp --target amd64_sysv    # cross-compile
-```
-
-Targets: `arm64`, `arm64_apple`, `amd64_sysv`, `amd64_apple`, `rv64`.
-
-## Platform support
-
-Verified on **arm64 and x86_64**, macOS and Linux, built with both clang
-and gcc — the full test suite and all 14 benchmarks produce identical
-results on every combination:
-
-| host | build | tests | benchmarks |
-|------|-------|-------|------------|
-| macOS arm64 (native) | clang | pass | all correct |
-| macOS x86_64 (cross-compiled, `--target amd64_apple`) | clang | pass | all correct |
-| Linux x86_64 (native, under QEMU) | gcc 13 | pass | all correct |
-
-The intermediate files are kept on purpose — read `program.ssa` (QBE IR) and
-`program.s` (assembly) to watch your code descend to the metal.
-
-## What works today (v0.95)
-
-- types: `int`, sized ints (`i8`–`i64`, `u8`–`u64`), **`float`/`f32`**
-  (real IEEE-754), `bool`, `str`, structs, fixed arrays `int[5]`, `list T`,
-  `map K V`, channels, raw pointers `*T`
-- **bare metal** — bitwise operators, `unsafe { }` blocks with raw
-  pointers and pointer arithmetic, `extern fn` to call any C library
-- **structs** — plain named-field data, nesting, struct returns (no OOP, ever)
-- **arrays** — fixed-size, value semantics, `len()`, **runtime bounds checking**
-- **lists** — `list T`, growable (`push`/`pop`/`len`, indexing); value
-  semantics via copy-on-write; hold anything, even other lists; ARC-freed
-- **maps** — `map K V` with int or string keys, **insertion-order iteration**,
-  a from-scratch open-addressing table emitted as QBE *(v0.9)*
-- **strings** — `+` concat, O(1) `len()`, `==` **content** compare, `s[i]` byte
-  access, `substr`, `str(n)`/`int(s)` conversion, char literals `'A'`;
-  **freed automatically by ARC** (leak-checker verified)
-- **errors as values** — a built-in `error` type, `fail("msg")`, and
-  first-class **multiple returns** `fn f() -> (int, error)`; no exceptions,
-  no hidden control flow *(v0.8)*
-- **I/O** — `argc()`/`arg(i)`, `input()`/`read_all()`, `read_file`/`write_file`,
-  `exit(n)` — enough to read source and write output *(v0.85)*
-- **modules** — split a program across files with `import` *(v0.9)*
-- **concurrency** — `spawn` for threads, `chan T(n)` + `send`/`recv` for
-  communication; no shared memory, no data races, no new error messages
-- `let` / `let mut` — variables are **immutable by default**; assignment copies
-- functions, recursion, parameters, return values
-- `if` / `else if` / `else`, `while`, `for (i in 0..n)`, `break`, `continue`
-- full arithmetic, comparison, and short-circuit logical operators
-- `print(...)` for ints, floats, bools, and strings
-- real compile errors with line numbers — type mismatches, immutability
-  violations, missing returns, unknown fields, recursive structs
-- **an optimizing compiler** — inlining, strength reduction, dead-code
-  elimination, **and an auto-vectorizer** that emits 128-bit SIMD
-  (NEON / SSE-AVX) for element-wise float loops and reductions — cross-arch
-  bit-identical, always on (`--no-opt` to disable). See **Performance** below.
+Targets: `arm64`, `arm64_apple`, `amd64_sysv`, `amd64_apple`, `rv64`. The
+intermediate `.ssa` and `.s` files are kept so you can read what your code
+turned into.
 
 ## Performance
 
-Simple aims to **beat C**, and the [performance lab](perf/README.md) keeps it
-honest: 14 benchmarks, identical algorithms, run against C, C++, Rust, Go, Zig,
-and Swift (median of 9 runs, `-O2`-class flags, `perf/results/`).
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/gauntlet-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/gauntlet-light.svg">
+    <img alt="Bar chart: the gauntlet benchmark takes Rust 0.28 s, Simple 0.42 s, C++ 0.44 s, C 0.45 s, Zig 0.46 s, Swift 0.53 s, Go 0.76 s" src="docs/images/gauntlet-light.svg">
+  </picture>
+</p>
 
-On an Apple M5, Simple **beats or ties C on 6 of 14** and posts a **median of
-1.27× C**:
+<p align="center"><i>The gauntlet: one program mixing struct copies, string churn, sorting, deep recursion and matrix multiply. Median of 9 runs, Apple M5, 12 Dec 2026. <a href="perf/results/v0.95-2026-12.md">Every benchmark and its numbers</a>.</i></p>
 
-| benchmark | Simple vs C | note |
-|-----------|:-----------:|------|
-| chanping | **0.88×** | channel round-trips — faster than C |
-| gauntlet | **0.93×** | a brutal mixed workload *built to expose value-semantics costs* — still under C |
-| primes / sieve / bitops | **1.00×** | ties C |
-| vectorstorm | 2.12× | float SIMD — was ~5.6× before the auto-vectorizer landed |
-| nbody | 5.50× | the last big gap (needs array-of-structs → struct-of-arrays) |
+The [performance lab](perf/README.md) runs 14 benchmarks with the same
+algorithm in Simple, C, C++, Rust, Zig, Swift and Go, and checks that all seven
+print the same result. On the latest run Simple is within 6% of C or faster on
+6 of the 14, and the median across all 14 is 1.29x C.
 
-Every benchmark produces a **byte-identical result in all seven languages**, and
-the auto-vectorizer's output is **bit-identical across NEON, AVX, and scalar** —
-determinism is a guarantee, not an accident. The full table and methodology are
-in [`perf/`](perf/README.md); the ranked optimization backlog is in
-[`docs/optimization-plan.md`](docs/optimization-plan.md).
+| Benchmark | Simple vs C | What it stresses |
+|---|---:|---|
+| gauntlet | 0.93x | the mixed workload above |
+| primes | 0.94x | integer loops |
+| chanping | 0.96x | channel round trips between threads |
+| sieve, bitops | 1.00x | arrays and bit operations |
+| fib | 1.06x | call overhead |
+| vectorstorm | 1.96x | float SIMD; about 5.6x before the auto-vectorizer |
+| matmul, sortint | 2.50x | 20 ms runs, so one timer step moves the ratio a lot |
+| nbody | 5.50x | arrays of structs; the biggest gap left |
 
-## Two showcase apps
+The ranked list of what to optimize next is in
+[docs/optimization-plan.md](docs/optimization-plan.md).
 
-**`examples/raytracer_pure.simp`** — the same ray tracer in **pure
-Simple**: no C, no `extern`, no libraries. Real floating-point math
-(v0.65) instead of fixed point, four worker threads, and a P3 PPM written
-to stdout with only the built-in `print`.
+## What works (v0.95)
 
+- Types: `int`, `i8` to `i64`, `u8` to `u64`, `float` and `f32` (IEEE 754),
+  `bool`, `str`, structs, fixed arrays, `list T`, `map K V`, channels, raw pointers.
+- Value semantics everywhere. Lists are copy-on-write, strings compare by
+  content, and everything on the heap is freed by ARC (checked with `leaks`).
+- Errors as values: `fail("msg")` and multiple returns, `fn f() -> (int, error)`.
+  No exceptions.
+- Concurrency: `spawn` and `chan T(n)` with `send` and `recv`. Threads share no
+  memory, so a data race can't be written.
+- `unsafe { }` blocks with raw pointers, and `extern fn` to call C.
+- Modules with `import`, file and argument I/O, bounds-checked arrays.
+- An optimizer with inlining, strength reduction, dead-code elimination and an
+  auto-vectorizer that emits 128-bit NEON or SSE code for element-wise float
+  loops. Its output is bit-identical to the scalar path.
+
+Freestanding (bare-metal) builds are planned, not done.
+
+## Programs written in Simple
+
+- [`nes/`](nes/README.md): a NES emulator. The 6502 CPU passes nestest and
+  matches its log cycle for cycle, and the PPU, APU and cartridge mappers are
+  enough to run a real game.
+- [`examples/raytracer_pure.simp`](examples/raytracer_pure.simp): the image at
+  the top. Its output is byte-identical on arm64 and x86_64.
+- [`examples/raytracer.simp`](examples/raytracer.simp): the same scene in 16.16
+  fixed point with an orbiting camera in an SDL2 window. 28.8 million primary
+  rays over 240 frames at 7 million rays a second, with no leaked bytes.
+- [`examples/plasma.simp`](examples/plasma.simp): an animated plasma field
+  drawn by four worker threads that send finished rows over a channel. About
+  1,100 frames a second headless.
+
+```sh
+sh tools/build_raytracer.sh && ./build/raytracer       # needs SDL2 (brew install sdl2)
+./simplec examples/plasma.simp --link SDL2 --libdir /opt/homebrew/lib -o plasma && ./plasma
 ```
-./simplec examples/raytracer_pure.simp -o rtpure && ./rtpure > out.ppm
+
+## How it compiles
+
+```text
+source.simp
+  -> lexer, parser, type checker        src/lexer.cpp, parser.cpp, sema.cpp
+  -> MIR and optimizer passes           src/codegen.cpp
+  -> QBE IR                             src/codegen.cpp
+  -> assembly                           embedded QBE, src/qbe/
+  -> native executable                  cc assembles and links
 ```
 
-Renders in ~0.2s, **zero leaks**, deterministic across runs — and
-**byte-identical between arm64 and x86_64**, because IEEE-754 basic
-arithmetic is reproducible.
+QBE does register allocation and instruction selection. It is embedded rather
+than called as a separate program, and carries our ARM64 patches (immediate
+operands, `csel` if-conversion, `tst`), each marked `simple(v0.55)`.
 
-**`examples/raytracer.simp`** — the same ray tracer with reflections,
-shadows and an orbiting camera, rendered by four worker threads, shown
-live in an SDL2 window, and saved as a PPM image through C's `stdio` at
-the end. Simple has no floating-point type, so **every number is 16.16
-fixed point** — multiplication, division, square roots and vector
-normalisation are all built from integer arithmetic and shifts.
+## Platforms
 
-```
-sh tools/build_raytracer.sh && ./build/raytracer     # needs: brew install sdl2
-```
+The test suite and all 14 benchmarks give identical results on:
 
-Measured: 240 frames, **28.8 million primary rays** (plus reflection and
-shadow rays), **7 million rays/sec**, **zero leaked bytes** — and the
-four-thread render is **bit-for-bit deterministic across runs**, because
-output depends on which scanline each worker computes, never on timing.
-That is the no-shared-memory guarantee showing up as reproducibility.
+| Host | Compiler | Tests | Benchmarks |
+|---|---|---|---|
+| macOS arm64 | clang | pass | all correct |
+| macOS x86_64 (`--target amd64_apple`) | clang | pass | all correct |
+| Linux x86_64 (under QEMU) | gcc 13 | pass | all correct |
 
-## The plasma app
+## Repository
 
-
-`examples/plasma.simp` is a single file that opens a **real graphical
-window** and renders an animated plasma field with a bouncing particle
-swarm, using every feature the language has:
-
-```
-./simplec examples/plasma.simp --link SDL2 --libdir /opt/homebrew/lib -o plasma
-./plasma                                        # needs: brew install sdl2
-```
-
-A pool of four worker threads computes the image one scanline at a time
-and streams finished rows back through a channel; the main thread blits
-them into a pixel buffer and hands it to SDL2 over raw pointers. Sized
-integers and bit-packing for colour, nested structs and value semantics
-for the particles, recursion for the noise octaves and for
-integer-to-string, `unsafe` only where pointers actually cross into C.
-
-Measured: **~1100 fps headless** — 288,000 channel round-trips across
-four threads — with **zero leaked bytes** under `leaks`. Windowed it
-swings between 60 and 300 fps, which is the macOS compositor scheduling
-the GPU rather than anything in the language; the headless number is the
-one that measures Simple.
-
-## Repository layout
-
-```
+```text
 src/        the compiler (C++17)
 src/qbe/    the embedded backend (C99, MIT, with our ARM64 patches)
-examples/   sample .simp programs
-tests/      test runner + expected outputs
-docs/       the book (docs/book), compiler internals (docs/internals), spec
-perf/       the performance lab — benchmarks vs C, C++, Rust, Go, Zig, Swift
+examples/   sample programs
+nes/        the NES emulator
+tests/      test runner and expected outputs
+docs/       the book, compiler internals, spec
+perf/       the performance lab and its results
 ```
+
+[AI_GUIDE.md](AI_GUIDE.md) is a short rules-first reference for code assistants that write Simple.
