@@ -1,0 +1,12 @@
+1165835
+true
+11000
+item-10999
+-12.5e3
+tab	quote"A=A
+json error at byte 0: empty JSON input
+json error at byte 4: trailing comma in array
+json error at byte 5: expected ':' after object key
+json error at byte 0: leading zero in number
+json error at byte 0: unterminated string
+json error at byte 4: unexpected trailing content after JSON value

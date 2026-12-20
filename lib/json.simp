@@ -1,0 +1,595 @@
+// json.simp: RFC 8259 JSON parser and compact serializer in pure safe Simple.
+//
+// Design:
+// - Index-based arena tree: json_parse returns (nodes, root, err) where `nodes` is a flat `list JsonNode`. Parent-child
+//   and sibling links are `int` indices (-1 = none) with O(1) tail append via
+//   `first_child` / `last_child` / `next_sibling`.
+// - Iterative explicit-stack parser and serializer inside single frames so
+//   `nodes`, `stack`, and output chunk buffers stay uniquely owned (refcount=1)
+//   with zero copy-on-write cloning and no call-stack overflow on deep JSON.
+// - Numbers and string interiors are validated strictly per RFC 8259 and stored
+//   as exact slices of the input so compact re-serialization is byte-for-byte
+//   identical (including \uXXXX, \/, \b, \f, and numeric formatting).
+// - All errors are returned as (T, error) with exact 0-based byte offsets.
+// - Zero `unsafe`, zero `extern`, zero external dependencies.
+
+// Node kind constants (Simple has no enums or module-level consts).
+// 0 = null, 1 = bool, 2 = number, 3 = string, 4 = array, 5 = object
+fn json_kind_null() -> int { return 0; }
+fn json_kind_bool() -> int { return 1; }
+fn json_kind_num() -> int { return 2; }
+fn json_kind_str() -> int { return 3; }
+fn json_kind_array() -> int { return 4; }
+fn json_kind_object() -> int { return 5; }
+
+struct JsonNode {
+    kind: int,
+    bool_val: bool,
+    str_val: str,       // raw JSON text for number or inner string (without quotes)
+    key: str,           // raw JSON key (without quotes) if direct child of an object
+    first_child: int,   // index into nodes, -1 if none
+    last_child: int,    // index into nodes, -1 if none
+    next_sibling: int,  // index into nodes, -1 if none
+}
+
+fn json_err_msg(pos: int, msg: str) -> error {
+    return fail("json error at byte " + str(pos) + ": " + msg);
+}
+
+fn json_is_ws(c: int) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13;
+}
+
+fn json_is_digit(c: int) -> bool {
+    return c >= '0' && c <= '9';
+}
+
+fn json_is_hex(c: int) -> bool {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+fn json_hex_val(c: int) -> int {
+    if (c >= '0' && c <= '9') { return c - '0'; }
+    if (c >= 'a' && c <= 'f') { return 10 + (c - 'a'); }
+    if (c >= 'A' && c <= 'F') { return 10 + (c - 'A'); }
+    return -1;
+}
+
+fn json_ascii_char(code: int) -> str {
+    let table = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+    if (code >= 32 && code <= 126) {
+        let off = code - 32;
+        return substr(table, off, off + 1);
+    }
+    return "";
+}
+
+// Validate and scan a JSON string starting at opening '"' (pos).
+// Returns (end_pos_after_closing_quote, raw_inner_slice, error).
+fn json_scan_string(src: str, n: int, start: int) -> (int, str, error) {
+    let mut i = start + 1;
+    while (i < n) {
+        let c = src[i];
+        if (c == '"') {
+            return i + 1, substr(src, start + 1, i), ok;
+        }
+        if (c >= 0 && c < 32) {
+            return i, "", fail("json error at byte " + str(i) + ": unescaped control character in string");
+        }
+        if (c == '\\') {
+            if (i + 1 >= n) {
+                return i, "", fail("json error at byte " + str(i) + ": unterminated escape sequence");
+            }
+            let esc = src[i + 1];
+            if (esc == '"' || esc == '\\' || esc == '/' || esc == 'b' || esc == 'f' || esc == 'n' || esc == 'r' || esc == 't') {
+                i = i + 2;
+            } else if (esc == 'u') {
+                if (i + 5 >= n) {
+                    return i, "", fail("json error at byte " + str(i) + ": truncated \\u escape sequence");
+                }
+                for (k in 2..6) {
+                    if (!json_is_hex(src[i + k])) {
+                        return i + k, "", fail("json error at byte " + str(i + k) + ": invalid hex digit in \\u escape");
+                    }
+                }
+                i = i + 6;
+            } else {
+                return i + 1, "", fail("json error at byte " + str(i + 1) + ": invalid escape sequence");
+            }
+        } else {
+            i = i + 1;
+        }
+    }
+    return start, "", fail("json error at byte " + str(start) + ": unterminated string");
+}
+
+// Validate and scan a JSON number starting at pos.
+// Returns (end_pos, raw_number_slice, error).
+fn json_scan_number(src: str, n: int, start: int) -> (int, str, error) {
+    let mut i = start;
+    if (i < n && src[i] == '-') {
+        i = i + 1;
+        if (i >= n) {
+            return i, "", fail("json error at byte " + str(i) + ": expected digit after '-'");
+        }
+    }
+    if (i >= n || !json_is_digit(src[i])) {
+        return i, "", fail("json error at byte " + str(i) + ": invalid number");
+    }
+    if (src[i] == '0') {
+        i = i + 1;
+        if (i < n && json_is_digit(src[i])) {
+            return i, "", fail("json error at byte " + str(start) + ": leading zero in number");
+        }
+    } else {
+        while (i < n && json_is_digit(src[i])) {
+            i = i + 1;
+        }
+    }
+    if (i < n && src[i] == '.') {
+        i = i + 1;
+        if (i >= n || !json_is_digit(src[i])) {
+            return i, "", fail("json error at byte " + str(i) + ": expected digit after decimal point");
+        }
+        while (i < n && json_is_digit(src[i])) {
+            i = i + 1;
+        }
+    }
+    if (i < n && (src[i] == 'e' || src[i] == 'E')) {
+        i = i + 1;
+        if (i < n && (src[i] == '+' || src[i] == '-')) {
+            i = i + 1;
+        }
+        if (i >= n || !json_is_digit(src[i])) {
+            return i, "", fail("json error at byte " + str(i) + ": expected digit in exponent");
+        }
+        while (i < n && json_is_digit(src[i])) {
+            i = i + 1;
+        }
+    }
+    return i, substr(src, start, i), ok;
+}
+
+fn json_match_lit(src: str, n: int, pos: int, lit: str) -> bool {
+    let m = len(lit);
+    if (pos + m > n) { return false; }
+    for (k in 0..m) {
+        if (src[pos + k] != lit[k]) { return false; }
+    }
+    return true;
+}
+
+// Balanced pairwise merge of string chunks: O(n log c) instead of O(n^2).
+fn json_join_chunks(chunks_in: list str) -> str {
+    let mut cur = chunks_in;
+    if (len(cur) == 0) { return ""; }
+    while (len(cur) > 1) {
+        let mut nxt = list str;
+        let mut i = 0;
+        let m = len(cur);
+        while (i < m) {
+            if (i + 1 < m) {
+                push(nxt, cur[i] + cur[i + 1]);
+            } else {
+                push(nxt, cur[i]);
+            }
+            i = i + 2;
+        }
+        cur = nxt;
+    }
+    return cur[0];
+}
+
+// Decode a validated raw JSON string interior for common escapes & ASCII \u00xx.
+// Non-ASCII \uXXXX escapes and \b/\f are kept escaped because Simple string
+// literals don't provide a byte-from-int constructor without unsafe.
+fn json_unescape(raw: str) -> str {
+    let n = len(raw);
+    let mut has_esc = false;
+    for (i in 0..n) {
+        if (raw[i] == '\\') {
+            has_esc = true;
+            break;
+        }
+    }
+    if (!has_esc) { return raw; }
+
+    let mut chunks = list str;
+    let mut seg_start = 0;
+    let mut i = 0;
+    while (i < n) {
+        if (raw[i] == '\\' && i + 1 < n) {
+            if (i > seg_start) {
+                push(chunks, substr(raw, seg_start, i));
+            }
+            let esc = raw[i + 1];
+            if (esc == '"') { push(chunks, "\""); i = i + 2; }
+            else if (esc == '\\') { push(chunks, "\\"); i = i + 2; }
+            else if (esc == '/') { push(chunks, "/"); i = i + 2; }
+            else if (esc == 'n') { push(chunks, "\n"); i = i + 2; }
+            else if (esc == 'r') { push(chunks, "\r"); i = i + 2; }
+            else if (esc == 't') { push(chunks, "\t"); i = i + 2; }
+            else if (esc == 'u' && i + 5 < n) {
+                let code = json_hex_val(raw[i + 2]) * 4096 + json_hex_val(raw[i + 3]) * 256 + json_hex_val(raw[i + 4]) * 16 + json_hex_val(raw[i + 5]);
+                if (code == 10) { push(chunks, "\n"); }
+                else if (code == 13) { push(chunks, "\r"); }
+                else if (code == 9) { push(chunks, "\t"); }
+                else if (code >= 32 && code <= 126) { push(chunks, json_ascii_char(code)); }
+                else { push(chunks, substr(raw, i, i + 6)); }
+                i = i + 6;
+            } else {
+                push(chunks, substr(raw, i, i + 2));
+                i = i + 2;
+            }
+            seg_start = i;
+        } else {
+            i = i + 1;
+        }
+    }
+    if (n > seg_start) {
+        push(chunks, substr(raw, seg_start, n));
+    }
+    return json_join_chunks(chunks);
+}
+
+// Strict iterative RFC 8259 parser.
+fn json_parse(src: str) -> (list JsonNode, int, error) {
+    let n = len(src);
+    let max_depth = 512;
+
+    let mut nodes = list JsonNode;
+    let mut stack = list int;      // indices of open array/object container nodes
+    let mut root = -1;
+
+    // Parser state:
+    // 0 = expecting a value (root or array element or object value)
+    // 1 = expecting ',' or closing bracket after a value inside a container
+    // 2 = expecting an object member key string (or '}' if empty object)
+    // 3 = expecting ':' after object key
+    let mut state = 0;
+    let mut pending_key = "";
+    let mut pos = 0;
+    let mut done = false;
+
+    while (!done) {
+        while (pos < n && json_is_ws(src[pos])) { pos = pos + 1; }
+
+        if (state == 0) {
+            if (pos >= n) {
+                if (len(stack) == 0 && root < 0) {
+                    return list JsonNode, -1, json_err_msg(pos, "empty JSON input");
+                }
+                return list JsonNode, -1, json_err_msg(pos, "unexpected end of input while expecting value");
+            }
+            let c = src[pos];
+
+            // Handle empty array close ']' when immediately after '['
+            if (c == ']' && len(stack) > 0) {
+                let top = stack[len(stack) - 1];
+                if (nodes[top].kind == 4 && nodes[top].first_child == -1) {
+                    let _ = pop(stack);
+                    pos = pos + 1;
+                    if (len(stack) == 0) { done = true; } else { state = 1; }
+                    continue;
+                }
+                return list JsonNode, -1, json_err_msg(pos, "unexpected ']' (trailing comma or mismatched bracket)");
+            }
+
+            let mut kind = -1;
+            let mut bval = false;
+            let mut sval = "";
+            let mut is_container = false;
+
+            if (c == '{') {
+                if (len(stack) >= max_depth) {
+                    return list JsonNode, -1, json_err_msg(pos, "maximum nesting depth exceeded");
+                }
+                kind = 5;
+                is_container = true;
+                pos = pos + 1;
+            } else if (c == '[') {
+                if (len(stack) >= max_depth) {
+                    return list JsonNode, -1, json_err_msg(pos, "maximum nesting depth exceeded");
+                }
+                kind = 4;
+                is_container = true;
+                pos = pos + 1;
+            } else if (c == '"') {
+                let (endp, raw, e) = json_scan_string(src, n, pos);
+                if (e != ok) { return list JsonNode, -1, e; }
+                kind = 3;
+                sval = raw;
+                pos = endp;
+            } else if (c == 't') {
+                if (!json_match_lit(src, n, pos, "true")) {
+                    return list JsonNode, -1, json_err_msg(pos, "invalid literal (expected 'true')");
+                }
+                kind = 1;
+                bval = true;
+                pos = pos + 4;
+            } else if (c == 'f') {
+                if (!json_match_lit(src, n, pos, "false")) {
+                    return list JsonNode, -1, json_err_msg(pos, "invalid literal (expected 'false')");
+                }
+                kind = 1;
+                bval = false;
+                pos = pos + 5;
+            } else if (c == 'n') {
+                if (!json_match_lit(src, n, pos, "null")) {
+                    return list JsonNode, -1, json_err_msg(pos, "invalid literal (expected 'null')");
+                }
+                kind = 0;
+                pos = pos + 4;
+            } else if (c == '-' || json_is_digit(c)) {
+                let (endp, raw, e) = json_scan_number(src, n, pos);
+                if (e != ok) { return list JsonNode, -1, e; }
+                kind = 2;
+                sval = raw;
+                pos = endp;
+            } else {
+                return list JsonNode, -1, json_err_msg(pos, "unexpected character while expecting value");
+            }
+
+            let idx = len(nodes);
+            push(nodes, JsonNode {
+                kind: kind,
+                bool_val: bval,
+                str_val: sval,
+                key: pending_key,
+                first_child: -1,
+                last_child: -1,
+                next_sibling: -1,
+            });
+            pending_key = "";
+
+            if (len(stack) == 0) {
+                root = idx;
+            } else {
+                let p_idx = stack[len(stack) - 1];
+                let mut parent = nodes[p_idx];
+                if (parent.first_child == -1) {
+                    parent.first_child = idx;
+                    parent.last_child = idx;
+                } else {
+                    let prev_idx = parent.last_child;
+                    let mut prev = nodes[prev_idx];
+                    prev.next_sibling = idx;
+                    nodes[prev_idx] = prev;
+                    parent.last_child = idx;
+                }
+                nodes[p_idx] = parent;
+            }
+
+            if (is_container) {
+                push(stack, idx);
+                if (kind == 5) { state = 2; } else { state = 0; }
+            } else {
+                if (len(stack) == 0) { done = true; } else { state = 1; }
+            }
+        } else if (state == 1) {
+            if (pos >= n) {
+                let top = stack[len(stack) - 1];
+                if (nodes[top].kind == 5) {
+                    return list JsonNode, -1, json_err_msg(pos, "unterminated object (expected ',' or '}')");
+                }
+                return list JsonNode, -1, json_err_msg(pos, "unterminated array (expected ',' or ']')");
+            }
+            let c = src[pos];
+            let top = stack[len(stack) - 1];
+            let pkind = nodes[top].kind;
+            if (c == ',') {
+                pos = pos + 1;
+                if (pkind == 5) {
+                    // Reject trailing comma inside object immediately with clear offset
+                    let mut peek = pos;
+                    while (peek < n && json_is_ws(src[peek])) { peek = peek + 1; }
+                    if (peek < n && src[peek] == '}') {
+                        return list JsonNode, -1, json_err_msg(pos - 1, "trailing comma in object");
+                    }
+                    state = 2;
+                } else {
+                    let mut peek = pos;
+                    while (peek < n && json_is_ws(src[peek])) { peek = peek + 1; }
+                    if (peek < n && src[peek] == ']') {
+                        return list JsonNode, -1, json_err_msg(pos - 1, "trailing comma in array");
+                    }
+                    state = 0;
+                }
+            } else if (pkind == 5 && c == '}') {
+                let _ = pop(stack);
+                pos = pos + 1;
+                if (len(stack) == 0) { done = true; } else { state = 1; }
+            } else if (pkind == 4 && c == ']') {
+                let _ = pop(stack);
+                pos = pos + 1;
+                if (len(stack) == 0) { done = true; } else { state = 1; }
+            } else {
+                if (pkind == 5) {
+                    return list JsonNode, -1, json_err_msg(pos, "expected ',' or '}' in object");
+                }
+                return list JsonNode, -1, json_err_msg(pos, "expected ',' or ']' in array");
+            }
+        } else if (state == 2) {
+            if (pos >= n) {
+                return list JsonNode, -1, json_err_msg(pos, "unterminated object (expected string key or '}')");
+            }
+            let c = src[pos];
+            if (c == '}') {
+                let top = stack[len(stack) - 1];
+                if (nodes[top].first_child != -1) {
+                    return list JsonNode, -1, json_err_msg(pos, "trailing comma in object");
+                }
+                let _ = pop(stack);
+                pos = pos + 1;
+                if (len(stack) == 0) { done = true; } else { state = 1; }
+            } else if (c == '"') {
+                let (endp, raw_key, e) = json_scan_string(src, n, pos);
+                if (e != ok) { return list JsonNode, -1, e; }
+                pending_key = raw_key;
+                pos = endp;
+                state = 3;
+            } else {
+                return list JsonNode, -1, json_err_msg(pos, "expected string key in object");
+            }
+        } else if (state == 3) {
+            if (pos >= n) {
+                return list JsonNode, -1, json_err_msg(pos, "expected ':' after object key");
+            }
+            if (src[pos] != ':') {
+                return list JsonNode, -1, json_err_msg(pos, "expected ':' after object key");
+            }
+            pos = pos + 1;
+            state = 0;
+        }
+    }
+
+    while (pos < n && json_is_ws(src[pos])) { pos = pos + 1; }
+    if (pos != n) {
+        return list JsonNode, -1, json_err_msg(pos, "unexpected trailing content after JSON value");
+    }
+    return nodes, root, ok;
+}
+
+// Compact byte-for-byte serializer (iterative, chunked O(n log c) string build).
+fn json_stringify(nodes: list JsonNode, root: int) -> str {
+    if (root < 0 || root >= len(nodes)) {
+        return "";
+    }
+    let mut chunks = list str;
+    let mut cur = "";
+    let mut st_idx = list int;
+    let mut st_kind = list int;
+    let mut st_child = list int;
+    let mut st_first = list bool;
+
+    // Seed with root
+    let mut next_idx = root;
+    let mut has_next = true;
+    let mut in_obj_child = false;
+
+    while (has_next || len(st_idx) > 0) {
+        if (has_next) {
+            has_next = false;
+            let node = nodes[next_idx];
+            if (in_obj_child) {
+                cur = cur + "\"" + node.key + "\":";
+                in_obj_child = false;
+            }
+            let k = node.kind;
+            if (k == 0) {
+                cur = cur + "null";
+            } else if (k == 1) {
+                if (node.bool_val) { cur = cur + "true"; } else { cur = cur + "false"; }
+            } else if (k == 2) {
+                cur = cur + node.str_val;
+            } else if (k == 3) {
+                cur = cur + "\"" + node.str_val + "\"";
+            } else if (k == 4) {
+                cur = cur + "[";
+                push(st_idx, next_idx);
+                push(st_kind, 4);
+                push(st_child, node.first_child);
+                push(st_first, true);
+            } else if (k == 5) {
+                cur = cur + "{";
+                push(st_idx, next_idx);
+                push(st_kind, 5);
+                push(st_child, node.first_child);
+                push(st_first, true);
+            }
+            if (len(cur) >= 4096) {
+                push(chunks, cur);
+                cur = "";
+            }
+        } else {
+            let sp = len(st_idx) - 1;
+            let cidx = st_child[sp];
+            let pkind = st_kind[sp];
+            if (cidx == -1) {
+                let _p1 = pop(st_idx);
+                let _p2 = pop(st_kind);
+                let _p3 = pop(st_child);
+                let _p4 = pop(st_first);
+                if (pkind == 4) { cur = cur + "]"; } else { cur = cur + "}"; }
+                if (len(cur) >= 4096) {
+                    push(chunks, cur);
+                    cur = "";
+                }
+            } else {
+                let is_first = st_first[sp];
+                if (!is_first) { cur = cur + ","; }
+                st_first[sp] = false;
+                st_child[sp] = nodes[cidx].next_sibling;
+                next_idx = cidx;
+                has_next = true;
+                if (pkind == 5) { in_obj_child = true; }
+            }
+        }
+    }
+
+    if (len(cur) > 0) {
+        push(chunks, cur);
+    }
+    return json_join_chunks(chunks);
+}
+
+// --- Tree accessor helpers ---
+
+fn json_kind(nodes: list JsonNode, idx: int) -> int {
+    return nodes[idx].kind;
+}
+
+fn json_bool_val(nodes: list JsonNode, idx: int) -> bool {
+    return nodes[idx].bool_val;
+}
+
+fn json_num_raw(nodes: list JsonNode, idx: int) -> str {
+    return nodes[idx].str_val;
+}
+
+fn json_str_raw(nodes: list JsonNode, idx: int) -> str {
+    return nodes[idx].str_val;
+}
+
+fn json_str_decoded(nodes: list JsonNode, idx: int) -> str {
+    return json_unescape(nodes[idx].str_val);
+}
+
+fn json_child_count(nodes: list JsonNode, idx: int) -> int {
+    let mut c = nodes[idx].first_child;
+    let mut count = 0;
+    while (c != -1) {
+        count = count + 1;
+        c = nodes[c].next_sibling;
+    }
+    return count;
+}
+
+fn json_get_index(nodes: list JsonNode, arr_idx: int, target: int) -> int {
+    if (target < 0) { return -1; }
+    let mut c = nodes[arr_idx].first_child;
+    let mut i = 0;
+    while (c != -1) {
+        if (i == target) { return c; }
+        i = i + 1;
+        c = nodes[c].next_sibling;
+    }
+    return -1;
+}
+
+fn json_get_key(nodes: list JsonNode, obj_idx: int, key: str) -> int {
+    let mut c = nodes[obj_idx].first_child;
+    while (c != -1) {
+        let nd = nodes[c];
+        let k = nd.key;
+        if (k == key) {
+            return c;
+        }
+        let dk = json_unescape(k);
+        if (dk == key) {
+            return c;
+        }
+        c = nd.next_sibling;
+    }
+    return -1;
+}

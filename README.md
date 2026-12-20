@@ -87,8 +87,10 @@ The ranked list of what to optimize next is in
   No exceptions.
 - Concurrency: `spawn` and `chan T(n)` with `send` and `recv`. Threads share no
   memory, so a data race can't be written.
-- `unsafe { }` blocks with raw pointers, and `extern fn` to call C.
+- `unsafe { }` blocks with raw pointers, `extern fn` to call C, and `&f` to hand
+  C a Simple function to call back.
 - Modules with `import`, file and argument I/O, bounds-checked arrays.
+- [`lib/json.simp`](lib/README.md): JSON parsing and writing, in Simple itself.
 - An optimizer with inlining, strength reduction, dead-code elimination and an
   auto-vectorizer that emits 128-bit NEON or SSE code for element-wise float
   loops. Its output is bit-identical to the scalar path.

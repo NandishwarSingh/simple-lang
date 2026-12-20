@@ -1,0 +1,46 @@
+// JSON with lib/json.simp: build about 1 MB of nested JSON, parse it, write
+// it back out byte for byte, look things up, and reject broken input with
+// the byte offset of the problem.
+import "../lib/json.simp";
+
+fn item(i: int) -> str {
+    return "{\"id\":" + str(i) + ",\"name\":\"item-" + str(i) +
+           "\",\"tags\":[\"a\",\"b\"],\"score\":-12.5e3,\"ok\":true," +
+           "\"nested\":{\"x\":[1,2,{\"y\":null}]}}";
+}
+
+fn main() {
+    let mut parts = list str;
+    push(parts, "{\"items\":[");
+    for (i in 0..11000) {
+        if (i > 0) { push(parts, ","); }
+        push(parts, item(i));
+    }
+    push(parts, "],\"count\":11000,\"note\":\"tab\\tquote\\\"A=\\u0041\"}");
+    let doc = json_join_chunks(parts);
+
+    let (nodes, root, e) = json_parse(doc);
+    if (e != ok) { print(e.msg); return; }
+    let back = json_stringify(nodes, root);
+    print(len(doc));
+    print(back == doc);
+
+    let items = json_get_key(nodes, root, "items");
+    print(json_child_count(nodes, items));
+    let last = json_get_index(nodes, items, 10999);
+    print(json_str_decoded(nodes, json_get_key(nodes, last, "name")));
+    print(json_num_raw(nodes, json_get_key(nodes, last, "score")));
+    print(json_str_decoded(nodes, json_get_key(nodes, root, "note")));
+
+    let mut bad = list str;
+    push(bad, "");
+    push(bad, "[1,2,]");
+    push(bad, "{\"a\" 1}");
+    push(bad, "01");
+    push(bad, "\"unterminated");
+    push(bad, "[1] trailing");
+    for (i in 0..len(bad)) {
+        let (_n, _r, be) = json_parse(bad[i]);
+        if (be != ok) { print(be.msg); } else { print("accepted: " + bad[i]); }
+    }
+}

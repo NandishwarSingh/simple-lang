@@ -292,6 +292,12 @@ for (k in ages) { ... }                // keys, in insertion order
   across 7 languages): Simple beats Go's map, ~1.1x Rust's, ~1.8x C's
   hand-rolled table.
 
+### Libraries (v0.96)
+
+`lib/` holds libraries written in Simple itself, imported by path like any
+other module (`import "../lib/json.simp";`). They follow the same rules as
+user code, so `lib/json.simp` has no `unsafe` at all. See `lib/README.md`.
+
 ### Built-ins
 
 - `print(x)` — prints an `int`, `bool`, or `str` followed by a newline.
