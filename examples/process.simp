@@ -1,0 +1,94 @@
+// process.simp — exercise lib/process.simp:
+// 1) /bin/echo via proc_run
+// 2) /bin/cat stdin -> stdout pipe
+// 3) /bin/sh -c "exit 3" exit code
+// 4) fd 3 / fd 4 round trip with /bin/sh -c "cat <&3 >&4"
+// 5) explicit env isolation (parent env not inherited)
+// 6) open-fd count unchanged before vs after
+import "../lib/process.simp";
+
+// Count currently open file descriptors in [0, 64) using F_GETFD (cmd = 1).
+fn count_open_fds() -> int {
+    let mut count = 0;
+    for (fd in 0..64) {
+        let mut r = i32(-1);
+        unsafe {
+            r = fcntl(i32(fd), i32(1));
+        }
+        if (r != i32(-1)) {
+            count = count + 1;
+        }
+    }
+    return count;
+}
+
+fn main() {
+    let fds_before = count_open_fds();
+    let empty_env = list str;
+
+    // 1. /bin/echo
+    let mut echo_args = list str;
+    push(echo_args, "hello from simple");
+    let (echo_out, echo_code, e1) = proc_run("/bin/echo", echo_args, empty_env);
+    if (e1 != ok) { print("FAIL echo: " + e1.msg); return; }
+    print("echo_code=" + str(echo_code));
+    print("echo=" + echo_out);
+
+    // 2. /bin/cat (write stdin, close, read stdout)
+    let (catp, e2) = proc_spawn("/bin/cat", list str, empty_env);
+    if (e2 != ok) { print("FAIL cat spawn: " + e2.msg); return; }
+    let _c1 = fd_close(catp.cdp_in);
+    let _c2 = fd_close(catp.cdp_out);
+    let we2 = fd_write(catp.stdin, "pipe-payload");
+    if (we2 != ok) { print("FAIL cat write: " + we2.msg); return; }
+    let _c3 = fd_close(catp.stdin);
+    let (cat_out, re2) = fd_read(catp.stdout, 1024);
+    if (re2 != ok) { print("FAIL cat read: " + re2.msg); return; }
+    let _c4 = fd_close(catp.stdout);
+    let (cat_code, wpe2) = proc_wait(catp.pid);
+    if (wpe2 != ok) { print("FAIL cat wait: " + wpe2.msg); return; }
+    print("cat_code=" + str(cat_code));
+    print("cat=" + cat_out);
+
+    // 3. /bin/sh -c "exit 3"
+    let mut sh_args = list str;
+    push(sh_args, "-c");
+    push(sh_args, "exit 3");
+    let (_, sh_code, e3) = proc_run("/bin/sh", sh_args, empty_env);
+    if (e3 != ok) { print("FAIL sh exit: " + e3.msg); return; }
+    print("sh_code=" + str(sh_code));
+
+    // 4. fd 3 / fd 4 round trip (Chromium --remote-debugging-pipe layout)
+    let mut cdp_args = list str;
+    push(cdp_args, "-c");
+    push(cdp_args, "cat <&3 >&4");
+    let (cdpp, e4) = proc_spawn("/bin/sh", cdp_args, empty_env);
+    if (e4 != ok) { print("FAIL cdp spawn: " + e4.msg); return; }
+    let _d1 = fd_close(cdpp.stdin);
+    let _d2 = fd_close(cdpp.stdout);
+    let cwe = fd_write(cdpp.cdp_in, "{\"id\":1}");
+    if (cwe != ok) { print("FAIL cdp write: " + cwe.msg); return; }
+    let _d3 = fd_close(cdpp.cdp_in);
+    let (cdp_out, cre) = fd_read(cdpp.cdp_out, 1024);
+    if (cre != ok) { print("FAIL cdp read: " + cre.msg); return; }
+    let _d4 = fd_close(cdpp.cdp_out);
+    let (cdp_code, cwpe) = proc_wait(cdpp.pid);
+    if (cwpe != ok) { print("FAIL cdp wait: " + cwpe.msg); return; }
+    print("cdp_code=" + str(cdp_code));
+    print("cdp=" + cdp_out);
+
+    // 5. Explicit env check (only SIMPLE_TEST is visible, not HOME)
+    let mut env_args = list str;
+    push(env_args, "-c");
+    push(env_args, "printf '%s|%s' \"$SIMPLE_TEST\" \"${HOME:-unset}\"");
+    let mut custom_env = list str;
+    push(custom_env, "SIMPLE_TEST=ok");
+    let (env_out, env_code, e5) = proc_run("/bin/sh", env_args, custom_env);
+    if (e5 != ok) { print("FAIL env: " + e5.msg); return; }
+    print("env_code=" + str(env_code));
+    print("env=" + env_out);
+
+    // 6. Verify no fd leaked
+    let fds_after = count_open_fds();
+    print("fds_unchanged=" + str(fds_after - fds_before));
+}

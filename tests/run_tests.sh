@@ -7,6 +7,8 @@ for f in examples/*.simp; do
     base=$(basename "$f" .simp)
     # plasma needs SDL2 linked and opens a window — tools/build_plasma.sh
     case "$base" in plasma|raytracer|raytracer_pure) continue ;; esac
+    # lib/process.simp is macOS-only for now (Darwin errno and fcntl constants)
+    case "$base" in process) [ "$(uname)" = Darwin ] || continue ;; esac
     if ! ./simplec "$f" -o "build/$base" >/dev/null; then
         echo "FAIL $base (compile error)"
         fail=1

@@ -1,0 +1,11 @@
+echo_code=0
+echo=hello from simple
+
+cat_code=0
+cat=pipe-payload
+sh_code=3
+cdp_code=0
+cdp={"id":1}
+env_code=0
+env=ok|unset
+fds_unchanged=0
