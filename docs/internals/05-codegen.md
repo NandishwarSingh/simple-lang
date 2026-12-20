@@ -341,6 +341,10 @@ translation units that disagree (symptom: `dying: no match for call(w)`).
   the struct to its widest member), so `struct Packet { version: u8,
   flags: u8, length: u16, id: u32 }` is the 8-byte layout hardware
   expects.
+- **errno() (v0.96).** `$simple_errno` calls the C library's per-thread
+  accessor, `$__error` for Apple targets and `$__errno_location` otherwise
+  (the same `isApple_` choice the clock built-ins use), and sign-extends the
+  32-bit value.
 - **Function addresses (v0.96).** `AddrOf` with `fnRef` set returns the
   function's symbol, `$name`, as a plain operand. `inlinePass` counts a
   function as used when its symbol appears in any operand (a callee, or a

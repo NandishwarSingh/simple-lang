@@ -106,7 +106,8 @@ private:
                 f.name == "read_file" || f.name == "write_file" || f.name == "exit" ||
                 f.name == "has" || f.name == "del" ||
                 f.name == "str_from" || f.name == "cstr" ||
-                f.name == "now_ns" || f.name == "now_ms" || f.name == "sleep_ms")
+                f.name == "now_ns" || f.name == "now_ms" || f.name == "sleep_ms" ||
+                f.name == "errno")
                 err(f.line, "'" + f.name + "' is a built-in function and cannot be redefined");
             for (Function* g : fns_[f.name]) {
                 if (g->fileId == f.fileId)
@@ -547,7 +548,8 @@ private:
                 call.str == "exit" || call.str == "push" || call.str == "pop" ||
                 call.str == "substr" || call.str == "has" || call.str == "del" ||
                 call.str == "str_from" || call.str == "cstr" ||
-                call.str == "now_ns" || call.str == "now_ms" || call.str == "sleep_ms")
+                call.str == "now_ns" || call.str == "now_ms" || call.str == "sleep_ms" ||
+                call.str == "errno")
                 err(s.line, "cannot spawn built-in functions");
             checkExpr(call);
             Function* f = byLink_.at(call.str);
@@ -987,6 +989,14 @@ private:
                         err(e.args[k]->line, "substr bounds must be ints, got " + tn(it));
                 }
                 e.type = {TypeKind::Str};
+                break;
+            }
+            // errno() (v0.96): the calling thread's C errno, for reading right
+            // after an extern call fails. unsafe-only, like the rest of C interop.
+            if (e.qual.empty() && e.str == "errno") {
+                requireUnsafe(e.line, "errno");
+                if (!e.args.empty()) err(e.line, "errno takes no arguments");
+                e.type = intType();
                 break;
             }
             if (e.qual.empty() && (e.str == "now_ns" || e.str == "now_ms")) {

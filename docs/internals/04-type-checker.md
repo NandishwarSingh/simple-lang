@@ -158,3 +158,8 @@ All three are safe (no `requireUnsafe`). `now_ns` and `now_ms` take no
 arguments and return `int`; `sleep_ms` takes one `int` (coercing literals
 via `coerce`, rejecting sized/unsigned ints to match `str_from`) and
 returns `void`.
+
+## errno() (v0.96)
+
+A zero-argument built-in typed `int`, allowed only under `requireUnsafe`, and
+reserved like the other built-ins (no redefining, no `spawn`).

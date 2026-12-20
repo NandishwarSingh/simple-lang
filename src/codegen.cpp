@@ -738,6 +738,15 @@ public:
                    "\tstoreb 0, %nul\n"
                    "\tret %dst\n}\n";
         }
+        if (needErrno_) {
+            // errno lives behind a per-thread accessor whose name depends on
+            // the C library: __error on macOS, __errno_location on Linux.
+            mod << "function l $simple_errno() {\n@start\n"
+                   "\t%p =l call " << (isApple_ ? "$__error" : "$__errno_location") << "()\n"
+                   "\t%v =w loadsw %p\n"
+                   "\t%r =l extsw %v\n"
+                   "\tret %r\n}\n";
+        }
         if (needClock_) {
             // Monotonic clock & EINTR-resuming sleep built-ins.
             // CLOCK_MONOTONIC is 6 on macOS/Darwin and 1 on Linux.
@@ -821,6 +830,7 @@ private:
     bool needSubstr_ = false, needIntToStr_ = false, needStrToInt_ = false;
     bool needCBytes_ = false;
     bool needClock_ = false;
+    bool needErrno_ = false;
     bool isApple_ = false;
 
     // the module under construction
@@ -4286,6 +4296,12 @@ private:
             std::string t = newTmp();
             emit(t + " =l call $simple_substr(l " + s + ", l " + a + ", l " + b + ")");
             pushTemp(t, Type{TypeKind::Str});
+            return t;
+        }
+        if (e.str == "errno") {
+            needErrno_ = true;
+            std::string t = newTmp();
+            emit(t + " =l call $simple_errno()");
             return t;
         }
         if (e.str == "now_ns") {

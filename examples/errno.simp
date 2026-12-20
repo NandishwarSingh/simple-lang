@@ -1,0 +1,11 @@
+// errno() (v0.96): the C errno of this thread, read right after an extern
+// call fails. close(-1) fails with EBADF, which is 9 on macOS and Linux.
+extern fn close(fd: i32) -> i32;
+
+fn main() {
+    unsafe {
+        let rc = close(i32(-1));
+        print(int(rc));
+        print(errno());
+    }
+}

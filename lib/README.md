@@ -33,9 +33,8 @@ takes about 5 ms.
 
 ## process.simp
 
-macOS only for now: it uses Darwin's `__error()` and `F_DUPFD_CLOEXEC = 67`
-(Linux has `__errno_location()` and 1030). `make test` skips its example
-off macOS.
+Works on macOS and Linux: it reads errno through the `errno()` built-in and
+uses only fcntl constants the two share.
 
 Child processes, pipes, and Chromium's `--remote-debugging-pipe` (fd 3 / fd 4)
 layout, written in plain Simple over `extern` + `unsafe` (requires `str_from`

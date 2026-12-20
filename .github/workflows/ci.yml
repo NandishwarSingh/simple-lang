@@ -26,7 +26,6 @@ jobs:
           for f in examples/*.simp; do
             b=$(basename "$f" .simp)
             case "$b" in plasma|raytracer|raytracer_pure) continue ;; esac
-            case "$b" in process) [ "$(uname)" = Darwin ] || continue ;; esac
             in=/dev/null; [ -f "tests/stdin/$b.txt" ] && in="tests/stdin/$b.txt"
             ./simplec "$f" -o "build/diff/$b.opt" > /dev/null
             ./simplec "$f" --no-opt -o "build/diff/$b.noopt" > /dev/null

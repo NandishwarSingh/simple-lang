@@ -166,6 +166,8 @@ Inside `unsafe` only:
   unusable.
 - `null` — the null pointer. Needed because passing `NULL` is pervasive
   in C APIs, not occasional.
+- `errno()` (v0.96): the calling thread's C `errno`, as an `int`. Read it
+  right after the extern call that failed; any later C call may change it.
 - `&f`, where `f` names a function (v0.96): the function's address, so C
   can call back into Simple (`qsort`'s comparator, a libcurl write
   callback, a signal handler). Typed as a raw pointer. Allowed only when C

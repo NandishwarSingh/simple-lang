@@ -164,6 +164,19 @@ floats and pointers in, and nothing or one of those out. A `str` or a
 where Simple expects a reference-counted value.
 (`examples/callbacks.simp` sorts 10,000 numbers this way.)
 
+When a C call fails, C reports why in `errno`. Read it with `errno()`, inside
+`unsafe`, right after the call:
+
+```simp
+extern fn close(fd: i32) -> i32;
+
+unsafe {
+    if (close(i32(-1)) != i32(0)) {
+        print(errno());   // 9, EBADF: not an open file
+    }
+}
+```
+
 Outside `unsafe`, `&` and `*` are simply not allowed:
 
 ```

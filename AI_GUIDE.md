@@ -303,6 +303,7 @@ fn main() {
     }
 }
 ```
+After a failed extern call, `errno()` (inside `unsafe`) gives C's errno.
 To hand C a callback, `&f` inside `unsafe` gives a function's address; `f` may
 take and return only 32/64-bit ints, floats and pointers (no `str`, `bool`, lists).
 Inside `unsafe`, `str_from(p, n)` copies `n` bytes and `cstr(p)` copies up to NUL from a `*u8` into a `str`.
