@@ -1,0 +1,11 @@
+// frequency tally, built on maps — a second imported file
+
+fn tally(s: str) -> map int int {
+    let mut freq = map int int;
+    for (i in 0..len(s)) {
+        let c = s[i];
+        if (has(freq, c)) { freq[c] = freq[c] + 1; }
+        else { freq[c] = 1; }
+    }
+    return freq;
+}

@@ -21,6 +21,7 @@ rtpure
 # keep example sources, drop anything else generated in examples/
 examples/*
 !examples/*.simp
+!examples/textkit/
 
 # ---- editor / OS cruft ----
 .DS_Store

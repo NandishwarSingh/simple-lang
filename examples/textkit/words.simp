@@ -1,0 +1,19 @@
+// a small text utility, imported by examples/modules.simp
+
+fn is_space(c: int) -> bool {
+    return c == 32 || c == 10 || c == 9;   // space, newline, tab
+}
+
+fn word_count(s: str) -> int {
+    let mut n = 0;
+    let mut inword = false;
+    for (i in 0..len(s)) {
+        if (is_space(s[i])) {
+            inword = false;
+        } else {
+            if (!inword) { n = n + 1; }
+            inword = true;
+        }
+    }
+    return n;
+}
