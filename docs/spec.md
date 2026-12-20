@@ -166,6 +166,14 @@ Inside `unsafe` only:
   unusable.
 - `null` — the null pointer. Needed because passing `NULL` is pervasive
   in C APIs, not occasional.
+- `&f`, where `f` names a function (v0.96): the function's address, so C
+  can call back into Simple (`qsort`'s comparator, a libcurl write
+  callback, a signal handler). Typed as a raw pointer. Allowed only when C
+  can pass the arguments and take the result as they are: 32/64-bit ints,
+  floats and pointers in; nothing, or one of those, out. `str`, `bool`,
+  lists, maps, structs, channels and errors are refused, since their
+  layout or reference count means nothing to C. A variable of the same
+  name wins over the function. `&main` is refused.
 
 **The guardrail (principle, not a feature):**
 
@@ -442,7 +450,9 @@ Lexer → Parser → AST → type checking
 ```
 
 The passes exploit what the language guarantees: the whole program is
-always visible (no function pointers, no separate compilation), nothing
+always visible (no function values in safe code, no separate
+compilation; a function handed to C with `&f` still has its whole body in
+the program, and the inliner keeps it), nothing
 aliases (value semantics), `let` bindings are compile-time-known
 constants, array lengths live in the types, and ARC's borrow/ownership
 conventions are theorems the optimizer may assume. Full design in

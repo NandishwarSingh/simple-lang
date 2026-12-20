@@ -3597,6 +3597,7 @@ private:
             return loadScalar(addr, e.type);
         }
         case ExprKind::AddrOf:
+            if (e.fnRef) return "$" + e.str; // &f: the function's own symbol
             return genPlace(*e.lhs);
         case ExprKind::Cast: {
             std::string v = genExpr(*e.lhs);
@@ -4424,7 +4425,11 @@ private:
         for (auto& f : mfuncs_)
             for (auto& b : f.blocks)
                 for (auto& m : b.ins)
-                    if (m.op == "call" && m.args[0][0] == '$') used.insert(m.args[0].substr(1));
+                    for (auto& a : m.args) { // callee, or "T $f" for `&f` (v0.96)
+                        size_t sp = a.rfind(' ');
+                        std::string v = sp == std::string::npos ? a : a.substr(sp + 1);
+                        if (!v.empty() && v[0] == '$') used.insert(v.substr(1));
+                    }
         for (auto& raw : rcFuncs_) // spawn trampolines call their target by name
             for (auto& f : mfuncs_)
                 if (raw.find("$" + f.name + "(") != std::string::npos) used.insert(f.name);

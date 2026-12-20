@@ -293,6 +293,28 @@ private:
         return nullptr;
     }
 
+    // v0.96: C may call a Simple function through `&f` only if C can pass
+    // its arguments and take its result as they are: 32/64-bit ints, floats
+    // and pointers. str, list, map, struct, chan, error and bool values carry
+    // Simple-only layouts or reference counts that C knows nothing about.
+    void checkCallable(const Function& f, int line) {
+        if (f.isExtern) return; // already a C function
+        if (f.name == "main") err(line, "cannot take the address of main");
+        auto cSafe = [](const Type& t) {
+            if (t.kind == TypeKind::Ptr || t.kind == TypeKind::Float) return true;
+            return t.kind == TypeKind::Int && (t.bits == 32 || t.bits == 64);
+        };
+        for (auto& p : f.params)
+            if (!cSafe(p.type))
+                err(line, "cannot take the address of '" + f.name + "': parameter '" +
+                              p.name + "' is " + tn(p.type) + " — a function handed to C "
+                              "takes only 32/64-bit ints, floats and pointers");
+        if (f.ret.kind != TypeKind::Void && !cSafe(f.ret))
+            err(line, "cannot take the address of '" + f.name + "': it returns " +
+                          tn(f.ret) + " — a function handed to C returns nothing, a "
+                          "32/64-bit int, a float or a pointer");
+    }
+
     void checkStmts(std::vector<StmtPtr>& stmts) {
         for (auto& s : stmts) checkStmt(*s);
     }
@@ -617,6 +639,19 @@ private:
         }
         case ExprKind::AddrOf: {
             requireUnsafe(e.line, "taking an address with '&'");
+            // &f — a function's address, to hand C a callback (v0.96). Only
+            // when no variable of that name is in scope.
+            if (e.lhs->kind == ExprKind::Var && e.lhs->qual.empty() &&
+                !lookup(e.lhs->str)) {
+                if (Function* f = resolveFn(e.lhs->str, "", e.line)) {
+                    checkCallable(*f, e.line);
+                    e.fnRef = true;
+                    e.str = f->linkName;
+                    e.type.kind = TypeKind::Ptr;
+                    e.type.elem = std::make_shared<Type>(intType(8, true)); // *u8
+                    break;
+                }
+            }
             Type t = checkExpr(*e.lhs);
             const Expr* root = e.lhs.get();
             while (root->kind == ExprKind::Field || root->kind == ExprKind::Index)

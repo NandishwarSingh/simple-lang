@@ -107,6 +107,7 @@ struct Expr {
     ExprPtr lhs, rhs;        // Binary operands; Unary uses lhs; Index base/index; Field base=lhs
     std::vector<ExprPtr> args;           // Call args, ArrayLit elements, StructLit values
     std::vector<std::string> fieldNames; // StructLit: name per args entry
+    bool fnRef = false;      // AddrOf of a function, `&f` (v0.96): str = its link name
 };
 
 // ---- statements ----

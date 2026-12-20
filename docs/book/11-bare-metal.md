@@ -138,6 +138,32 @@ unsafe {
 }
 ```
 
+Some C functions want *your* code to call: `qsort` asks how to compare
+two elements, libcurl hands you each chunk of a download. `&` on a
+function's name gives C its address:
+
+```simp
+extern fn qsort(base: *u8, count: u64, size: u64, cmp: *u8);
+
+fn by_value(a: *int, b: *int) -> i32 {
+    unsafe {
+        if (*a < *b) { return -1; }
+        if (*a > *b) { return 1; }
+    }
+    return 0;
+}
+
+unsafe {
+    qsort(base, u64(n), 8, &by_value);   // C calls by_value for every comparison
+}
+```
+
+The function you hand over must speak C's language: 32 or 64-bit ints,
+floats and pointers in, and nothing or one of those out. A `str` or a
+`list` parameter is a compile error, because C would pass it raw bytes
+where Simple expects a reference-counted value.
+(`examples/callbacks.simp` sorts 10,000 numbers this way.)
+
 Outside `unsafe`, `&` and `*` are simply not allowed:
 
 ```

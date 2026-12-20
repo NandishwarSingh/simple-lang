@@ -326,6 +326,11 @@ translation units that disagree (symptom: `dying: no match for call(w)`).
   the struct to its widest member), so `struct Packet { version: u8,
   flags: u8, length: u16, id: u32 }` is the 8-byte layout hardware
   expects.
+- **Function addresses (v0.96).** `AddrOf` with `fnRef` set returns the
+  function's symbol, `$name`, as a plain operand. `inlinePass` counts a
+  function as used when its symbol appears in any operand (a callee, or a
+  `T $f` call argument / copy source), not only as a callee, so a function
+  reached only through C is never dropped.
 - **Pointers.** `TypeKind::Ptr`; `AddrOf` returns a place address,
   `Deref` treats the pointer value as an address (so it works as both
   rvalue and assignment target), and `+`/`-` scale by the pointee size.

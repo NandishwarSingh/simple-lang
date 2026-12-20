@@ -132,3 +132,14 @@ imported file's names are usable directly, no `pub`.
 - **v0.3 ARC** needs no checking pass at all — it's pure insertion in
   codegen/MIR (see [future](07-future.md)). Sema's only contribution is
   knowing which types are heap-allocated. No new errors, no new files here.
+
+## Function addresses (v0.96)
+
+`AddrOf` on a bare name that is not a variable in scope resolves it as a
+function (`resolveFn`, same visibility rules as a call). `checkCallable`
+then admits only signatures C can call directly: 32/64-bit ints, floats
+and pointers as parameters, and void or one of those as the result;
+extern functions pass unchecked, `main` never. The node gets `fnRef =
+true`, `str` = the function's link name and type `*u8`; its `lhs` is left
+unchecked, since it never names a variable.
+
