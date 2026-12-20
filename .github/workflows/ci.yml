@@ -29,7 +29,10 @@ jobs:
             in=/dev/null; [ -f "tests/stdin/$b.txt" ] && in="tests/stdin/$b.txt"
             ./simplec "$f" -o "build/diff/$b.opt" > /dev/null
             ./simplec "$f" --no-opt -o "build/diff/$b.noopt" > /dev/null
-            if ! cmp -s <("build/diff/$b.opt" < "$in" 2>&1) <("build/diff/$b.noopt" < "$in" 2>&1); then
+            # one after the other: some examples write and reread a scratch file
+            "build/diff/$b.opt" < "$in" > "build/diff/$b.out1" 2>&1 || true
+            "build/diff/$b.noopt" < "$in" > "build/diff/$b.out2" 2>&1 || true
+            if ! cmp -s "build/diff/$b.out1" "build/diff/$b.out2"; then
               echo "DIFF $b"; fail=1
             fi
           done
