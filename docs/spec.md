@@ -325,6 +325,17 @@ user code, so `lib/json.simp` has no `unsafe` at all. See `lib/README.md`.
   nanoseconds or milliseconds, and `nanosleep` in an `EINTR`-resuming loop
   (`n` must be `int`; `n < 0` stops the program, `n == 0` returns
   immediately). Safe — no `unsafe` required.
+- `tcp_connect(host, port)` / `tcp_listen(host, port)` / `tcp_accept(fd)` /
+  `tcp_port(fd)` / `net_send(fd, data)` / `net_recv(fd, max)` /
+  `net_close(fd)` — safe TCP networking built-ins (no `unsafe` required),
+  all returning `(T, error)` or `error`. `tcp_connect` and `tcp_listen` use
+  `getaddrinfo` (so hostnames, IPv4, and IPv6 work; `tcp_listen` sets
+  `SO_REUSEADDR` and backlog 64; empty `host` binds passively). `tcp_port`
+  queries the bound local port via `getsockname`. `net_send` loops until all
+  bytes are sent and resumes on `EINTR`; `net_recv` returns `("", ok)` at
+  EOF. Target-aware for Apple vs Linux: `struct addrinfo` swaps
+  `ai_canonname`/`ai_addr`, socket constants differ, and `SIGPIPE` is
+  suppressed with `SO_NOSIGPIPE` (Apple) or `MSG_NOSIGNAL` (Linux).
 
 ---
 

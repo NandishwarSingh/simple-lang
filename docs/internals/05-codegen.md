@@ -96,6 +96,15 @@ Binary ops map 1:1 to QBE instructions. Two interesting cases:
   `$__errno_location`). `$simple_sleep_ms` traps via `printf` + `exit(1)` +
   `hlt` on `n < 0`, returns on `n == 0`, and loops `nanosleep` copying
   `rem` back into `req` while `errno == EINTR (4)`.
+- **`tcp_*` / `net_*`** — gated by `needNet_` (which also sets
+  `needErr_ = true`). Uses `isApple_` to emit target-correct `struct addrinfo`
+  `ai_addr` offset (`32` Apple / `24` Linux), `SOL_SOCKET` (`65535` / `1`),
+  `SO_REUSEADDR` (`4` / `2`), `AF_INET6` (`30` / `10`), `sockaddr.sa_family`
+  (`loadub +1` / `loaduh +0`), and `SIGPIPE` suppression (`SO_NOSIGPIPE`
+  `4130` via `setsockopt` on Apple, `MSG_NOSIGNAL` `16384` on `send` on
+  Linux). Multi-return helpers fill a 16-byte buffer matching `builtinRets`;
+  `net_recv` shrinks oversized allocations with `realloc` and returns the
+  immortal empty string at EOF.
 - **`print`** — dispatches on the argument's sema-assigned type:
   `int` → `printf($fmt_int, ...)`, `str` → `puts`, `bool` → a tiny branch
   that `puts` either `$str_true` or `$str_false`.

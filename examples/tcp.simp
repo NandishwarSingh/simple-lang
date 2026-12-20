@@ -1,0 +1,68 @@
+// tcp.simp : safe TCP loopback round trip using channels.
+//
+// Listens on 127.0.0.1:0, queries the assigned port with tcp_port,
+// spawns a client thread that connects and exchanges messages, checks
+// EOF after the peer closes, and prints timing-independent results.
+
+fn client(port: int, out: chan str) {
+    let (fd, ce) = tcp_connect("127.0.0.1", port);
+    if (ce != ok) {
+        send(out, "connect_err:" + ce.msg);
+        return;
+    }
+    let se = net_send(fd, "ping");
+    if (se != ok) {
+        let _ = net_close(fd);
+        send(out, "send_err:" + se.msg);
+        return;
+    }
+    let (reply, re) = net_recv(fd, 64);
+    let _ = net_close(fd);
+    if (re != ok) {
+        send(out, "recv_err:" + re.msg);
+        return;
+    }
+    send(out, reply);
+}
+
+fn main() {
+    let (lfd, le) = tcp_listen("127.0.0.1", 0);
+    print(le == ok);
+    if (le != ok) {
+        print(le.msg);
+        exit(1);
+    }
+
+    let (port, pe) = tcp_port(lfd);
+    print(pe == ok && port > 0);
+    if (pe != ok) {
+        let _ = net_close(lfd);
+        exit(1);
+    }
+
+    let results = chan str(1);
+    spawn client(port, results);
+
+    let (sfd, ae) = tcp_accept(lfd);
+    print(ae == ok);
+    if (ae != ok) {
+        let _ = net_close(lfd);
+        exit(1);
+    }
+
+    let (msg, re) = net_recv(sfd, 64);
+    print(re == ok && msg == "ping");
+
+    let se = net_send(sfd, "pong");
+    print(se == ok);
+
+    let (eof, ee) = net_recv(sfd, 64);
+    print(ee == ok && eof == "");
+
+    let ce1 = net_close(sfd);
+    let ce2 = net_close(lfd);
+    print(ce1 == ok && ce2 == ok);
+
+    let got = recv(results);
+    print(got == "pong");
+}

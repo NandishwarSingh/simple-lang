@@ -107,7 +107,10 @@ private:
                 f.name == "has" || f.name == "del" ||
                 f.name == "str_from" || f.name == "cstr" ||
                 f.name == "now_ns" || f.name == "now_ms" || f.name == "sleep_ms" ||
-                f.name == "errno")
+                f.name == "errno" ||
+                f.name == "tcp_connect" || f.name == "tcp_listen" ||
+                f.name == "tcp_accept" || f.name == "tcp_port" ||
+                f.name == "net_send" || f.name == "net_recv" || f.name == "net_close")
                 err(f.line, "'" + f.name + "' is a built-in function and cannot be redefined");
             for (Function* g : fns_[f.name]) {
                 if (g->fileId == f.fileId)
@@ -367,8 +370,11 @@ private:
     // Multi-return BUILTINS (v0.85 IO): their result types, or empty.
     // Mirrored in codegen — keep the two in sync.
     static std::vector<Type> builtinRets(const std::string& name) {
-        if (name == "read_file")
+        if (name == "read_file" || name == "net_recv")
             return {Type{TypeKind::Str}, Type{TypeKind::Error}};
+        if (name == "tcp_connect" || name == "tcp_listen" ||
+            name == "tcp_accept" || name == "tcp_port")
+            return {intType(), Type{TypeKind::Error}};
         return {};
     }
 
@@ -549,7 +555,10 @@ private:
                 call.str == "substr" || call.str == "has" || call.str == "del" ||
                 call.str == "str_from" || call.str == "cstr" ||
                 call.str == "now_ns" || call.str == "now_ms" || call.str == "sleep_ms" ||
-                call.str == "errno")
+                call.str == "errno" ||
+                call.str == "tcp_connect" || call.str == "tcp_listen" ||
+                call.str == "tcp_accept" || call.str == "tcp_port" ||
+                call.str == "net_send" || call.str == "net_recv" || call.str == "net_close")
                 err(s.line, "cannot spawn built-in functions");
             checkExpr(call);
             Function* f = byLink_.at(call.str);
@@ -1015,6 +1024,78 @@ private:
                     err(e.args[0]->line, "sleep_ms takes an int, got " + tn(nt) +
                                              " (convert with int(n))");
                 e.type = {TypeKind::Void};
+                break;
+            }
+            if (e.qual.empty() && (e.str == "tcp_connect" || e.str == "tcp_listen")) {
+                if (e.args.size() != 2)
+                    err(e.line, e.str + " takes a host and a port: " + e.str + "(\"127.0.0.1\", 8080)");
+                Type ht = checkExpr(*e.args[0]);
+                if (ht.kind != TypeKind::Str)
+                    err(e.args[0]->line, e.str + "'s host must be a str, got " + tn(ht));
+                Type pt = checkExpr(*e.args[1]);
+                coerce(*e.args[1], intType());
+                pt = e.args[1]->type;
+                if (!isInt(pt) || pt.bits != 64 || pt.uns)
+                    err(e.args[1]->line, e.str + "'s port must be an int, got " + tn(pt) +
+                                             " (convert with int(n))");
+                e.type = {TypeKind::Multi}; // (int, error)
+                break;
+            }
+            if (e.qual.empty() && (e.str == "tcp_accept" || e.str == "tcp_port")) {
+                if (e.args.size() != 1)
+                    err(e.line, e.str + " takes a socket fd: " + e.str + "(fd)");
+                Type ft = checkExpr(*e.args[0]);
+                coerce(*e.args[0], intType());
+                ft = e.args[0]->type;
+                if (!isInt(ft) || ft.bits != 64 || ft.uns)
+                    err(e.args[0]->line, e.str + "'s fd must be an int, got " + tn(ft) +
+                                             " (convert with int(n))");
+                e.type = {TypeKind::Multi}; // (int, error)
+                break;
+            }
+            if (e.qual.empty() && e.str == "net_send") {
+                if (e.args.size() != 2)
+                    err(e.line, "net_send takes a socket fd and data: net_send(fd, data)");
+                Type ft = checkExpr(*e.args[0]);
+                coerce(*e.args[0], intType());
+                ft = e.args[0]->type;
+                if (!isInt(ft) || ft.bits != 64 || ft.uns)
+                    err(e.args[0]->line, "net_send's fd must be an int, got " + tn(ft) +
+                                             " (convert with int(n))");
+                Type dt = checkExpr(*e.args[1]);
+                if (dt.kind != TypeKind::Str)
+                    err(e.args[1]->line, "net_send's data must be a str, got " + tn(dt));
+                e.type = {TypeKind::Error};
+                break;
+            }
+            if (e.qual.empty() && e.str == "net_recv") {
+                if (e.args.size() != 2)
+                    err(e.line, "net_recv takes a socket fd and max bytes: net_recv(fd, 4096)");
+                Type ft = checkExpr(*e.args[0]);
+                coerce(*e.args[0], intType());
+                ft = e.args[0]->type;
+                if (!isInt(ft) || ft.bits != 64 || ft.uns)
+                    err(e.args[0]->line, "net_recv's fd must be an int, got " + tn(ft) +
+                                             " (convert with int(n))");
+                Type mt = checkExpr(*e.args[1]);
+                coerce(*e.args[1], intType());
+                mt = e.args[1]->type;
+                if (!isInt(mt) || mt.bits != 64 || mt.uns)
+                    err(e.args[1]->line, "net_recv's max must be an int, got " + tn(mt) +
+                                             " (convert with int(n))");
+                e.type = {TypeKind::Multi}; // (str, error)
+                break;
+            }
+            if (e.qual.empty() && e.str == "net_close") {
+                if (e.args.size() != 1)
+                    err(e.line, "net_close takes a socket fd: net_close(fd)");
+                Type ft = checkExpr(*e.args[0]);
+                coerce(*e.args[0], intType());
+                ft = e.args[0]->type;
+                if (!isInt(ft) || ft.bits != 64 || ft.uns)
+                    err(e.args[0]->line, "net_close's fd must be an int, got " + tn(ft) +
+                                             " (convert with int(n))");
+                e.type = {TypeKind::Error};
                 break;
             }
             if (e.qual.empty() && e.str == "str_from") {

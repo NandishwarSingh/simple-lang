@@ -143,6 +143,29 @@ let elapsed = now_ms() - t0;
 print(elapsed >= 20);
 ```
 
+## TCP networking
+
+Simple also includes safe TCP built-ins returning `(T, error)` or `error`
+(no `unsafe` needed):
+
+```simp
+let (lfd, le) = tcp_listen("127.0.0.1", 0);   // SO_REUSEADDR, backlog 64
+let (port, pe) = tcp_port(lfd);               // assigned port via getsockname
+let (cfd, ce) = tcp_connect("127.0.0.1", port);
+let (sfd, ae) = tcp_accept(lfd);
+let _ = net_send(cfd, "ping");
+let (msg, re) = net_recv(sfd, 64);            // "" with ok at EOF
+let _ = net_close(cfd);
+let _ = net_close(sfd);
+let _ = net_close(lfd);
+```
+
+`tcp_connect` and `tcp_listen` resolve hostnames, IPv4, and IPv6 addresses
+with `getaddrinfo`. `net_send` loops until the entire string is sent (retrying
+on `EINTR`) and avoids `SIGPIPE` (`SO_NOSIGPIPE` on macOS, `MSG_NOSIGNAL` on
+Linux), so writing to a closed peer returns an `error` value instead of
+terminating the process.
+
 ---
 
 **Next:** [Maps →](14-maps.md)

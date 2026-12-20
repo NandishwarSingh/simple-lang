@@ -282,6 +282,13 @@ write_file(path, data) // error
 exit(code)             // terminate with an exit code
 now_ns() / now_ms()    // int: monotonic clock (ns / ms)
 sleep_ms(n)            // sleep n ms (n < 0 stops the program)
+tcp_connect(host, p)   // (int, error): TCP client via getaddrinfo
+tcp_listen(host, p)    // (int, error): TCP listener (SO_REUSEADDR, backlog 64)
+tcp_accept(fd)         // (int, error): accept a connection
+tcp_port(fd)           // (int, error): local bound port via getsockname
+net_send(fd, data)     // error: send all bytes (EINTR loop, no SIGPIPE)
+net_recv(fd, max)      // (str, error): recv up to max bytes ("" at EOF)
+net_close(fd)          // error: close socket fd
 ```
 
 ### Modules

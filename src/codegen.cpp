@@ -209,6 +209,7 @@ public:
             ioOpenL = strLabel("cannot open ");
             ioWriteL = strLabel("cannot write ");
         }
+        if (needNet_) needErr_ = true;
         if (needFmtInt_)
             mod << "data $fmt_int = { b \"%lld\", b 10, b 0 }\n";
         if (needFmtFlt_)
@@ -809,6 +810,412 @@ public:
                    "@done\n"
                    "\tret\n}\n";
         }
+        if (needNet_) {
+            // Safe TCP networking built-ins (target-aware for Apple vs Linux).
+            // struct addrinfo swaps ai_canonname and ai_addr between Darwin and Linux:
+            //   Apple: ai_canonname at +24, ai_addr at +32
+            //   Linux: ai_addr at +24, ai_canonname at +32
+            const char* errnoFn = isApple_ ? "$__error" : "$__errno_location";
+            int aiAddrOff = isApple_ ? 32 : 24;
+            int solSocket = isApple_ ? 65535 : 1;
+            int soReuseAddr = isApple_ ? 4 : 2;
+            int afInet6 = isApple_ ? 30 : 10;
+            int msgNoSignal = isApple_ ? 0 : 16384;
+            std::string setNoSigpipe = isApple_
+                ? "\tcall $setsockopt(w %fd, w 65535, w 4130, l %one, w 4)\n"
+                : "";
+            std::string setNoSigpipeCfd = isApple_
+                ? "\t%one =l alloc4 4\n\tstorew 1, %one\n"
+                  "\tcall $setsockopt(w %cfd, w 65535, w 4130, l %one, w 4)\n"
+                : "";
+            std::string loadFamily = isApple_
+                ? "\t%famp =l add %ss, 1\n\t%fam =w loadub %famp\n"
+                : "\t%fam =w loaduh %ss\n";
+            mod << "data $net_port_fmt = { b \"%lld\", b 0 }\n"
+                   "data $net_unk_err = { b \"unknown error\", b 0 }\n"
+                   "data $net_inv_port = { b \"invalid port\", b 0 }\n"
+                   "data $net_inv_fd = { b \"invalid fd\", b 0 }\n"
+                   "data $net_neg_max = { b \"negative max length\", b 0 }\n"
+                   "data $net_oom = { b \"out of memory\", b 0 }\n"
+                   "data $net_no_addr = { b \"no address found\", b 0 }\n"
+                   "data $net_unsup_fam = { b \"unsupported address family\", b 0 }\n"
+                   "data $net_closed = { b \"connection closed\", b 0 }\n"
+                   "data $net_p_conn = { b \"connect: \", b 0 }\n"
+                   "data $net_p_listen = { b \"listen: \", b 0 }\n"
+                   "data $net_p_gai = { b \"getaddrinfo: \", b 0 }\n"
+                   "data $net_p_accept = { b \"accept: \", b 0 }\n"
+                   "data $net_p_gsn = { b \"getsockname: \", b 0 }\n"
+                   "data $net_p_send = { b \"send: \", b 0 }\n"
+                   "data $net_p_recv = { b \"recv: \", b 0 }\n"
+                   "data $net_p_close = { b \"close: \", b 0 }\n"
+                   "function l $simple_net_err(l %pre, l %msg) {\n@start\n"
+                   "\t%mp =l alloc8 8\n"
+                   "\tstorel %msg, %mp\n"
+                   "\tjnz %msg, @ok, @unk\n"
+                   "@unk\n"
+                   "\tstorel $net_unk_err, %mp\n"
+                   "@ok\n"
+                   "\t%m =l loadl %mp\n"
+                   "\t%l1 =l call $strlen(l %pre)\n"
+                   "\t%l2 =l call $strlen(l %m)\n"
+                   "\t%tot =l add %l1, %l2\n"
+                   "\t%sz =l add %tot, 17\n"
+                   "\t%h =l call $malloc(l %sz)\n"
+                   "\tstorel 1, %h\n"
+                   "\t%hl =l add %h, 8\n\tstorel %tot, %hl\n"
+                   "\t%dst =l add %h, 16\n"
+                   "\tcall $memcpy(l %dst, l %pre, l %l1)\n"
+                   "\t%d2 =l add %dst, %l1\n"
+                   "\tcall $memcpy(l %d2, l %m, l %l2)\n"
+                   "\t%nul =l add %dst, %tot\n\tstoreb 0, %nul\n"
+                   "\tret %dst\n}\n"
+                   "function l $simple_net_errno(l %pre, w %en) {\n@start\n"
+                   "\t%cm =l call $strerror(w %en)\n"
+                   "\t%s =l call $simple_net_err(l %pre, l %cm)\n"
+                   "\tret %s\n}\n"
+                   "function $simple_tcp_connect(l %out, l %host, l %port) {\n@start\n"
+                   "\t%o8 =l add %out, 8\n"
+                   "\t%pneg =w csltl %port, 0\n"
+                   "\t%pbig =w csgtl %port, 65535\n"
+                   "\t%pbad =w or %pneg, %pbig\n"
+                   "\tjnz %pbad, @badp, @gai\n"
+                   "@badp\n"
+                   "\t%be =l call $simple_net_err(l $net_p_conn, l $net_inv_port)\n"
+                   "\tstorel -1, %out\n\tstorel %be, %o8\n\tret\n"
+                   "@gai\n"
+                   "\t%hints =l alloc8 48\n"
+                   "\tcall $memset(l %hints, w 0, l 48)\n"
+                   "\t%hst =l add %hints, 8\n\tstorew 1, %hst\n"
+                   "\t%pbuf =l alloc8 16\n"
+                   "\tcall $snprintf(l %pbuf, l 16, l $net_port_fmt, ..., l %port)\n"
+                   "\t%res =l alloc8 8\n\tstorel 0, %res\n"
+                   "\t%gr =w call $getaddrinfo(l %host, l %pbuf, l %hints, l %res)\n"
+                   "\tjnz %gr, @gfail, @loopinit\n"
+                   "@gfail\n"
+                   "\t%gm =l call $gai_strerror(w %gr)\n"
+                   "\t%ge =l call $simple_net_err(l $net_p_gai, l %gm)\n"
+                   "\tstorel -1, %out\n\tstorel %ge, %o8\n\tret\n"
+                   "@loopinit\n"
+                   "\t%head =l loadl %res\n"
+                   "\t%rpp =l alloc8 8\n\tstorel %head, %rpp\n"
+                   "\t%lep =l alloc4 4\n\tstorew 0, %lep\n"
+                   "\t%one =l alloc4 4\n\tstorew 1, %one\n"
+                   "@loop\n"
+                   "\t%rp =l loadl %rpp\n"
+                   "\tjnz %rp, @try, @fail\n"
+                   "@try\n"
+                   "\t%fp =l add %rp, 4\n\t%fam =w loadsw %fp\n"
+                   "\t%sp =l add %rp, 8\n\t%st =w loadsw %sp\n"
+                   "\t%pp =l add %rp, 12\n\t%pr =w loadsw %pp\n"
+                   "\t%alp =l add %rp, 16\n\t%alen =w loadw %alp\n"
+                   "\t%adp =l add %rp, " << aiAddrOff << "\n\t%addr =l loadl %adp\n"
+                   "\t%nxp =l add %rp, 40\n\t%next =l loadl %nxp\n"
+                   "\tstorel %next, %rpp\n"
+                   "\t%fd =w call $socket(w %fam, w %st, w %pr)\n"
+                   "\t%fsbad =w csltw %fd, 0\n"
+                   "\tjnz %fsbad, @save_err, @doconn\n"
+                   "@doconn\n"
+                   << setNoSigpipe <<
+                   "\t%cr =w call $connect(w %fd, l %addr, w %alen)\n"
+                   "\tjnz %cr, @cclose, @ok\n"
+                   "@cclose\n"
+                   "\t%ep1 =l call " << errnoFn << "()\n"
+                   "\t%e1 =w loadsw %ep1\n\tstorew %e1, %lep\n"
+                   "\tcall $close(w %fd)\n"
+                   "\tjmp @loop\n"
+                   "@save_err\n"
+                   "\t%ep2 =l call " << errnoFn << "()\n"
+                   "\t%e2 =w loadsw %ep2\n\tstorew %e2, %lep\n"
+                   "\tjmp @loop\n"
+                   "@ok\n"
+                   "\tcall $freeaddrinfo(l %head)\n"
+                   "\t%fd64 =l extsw %fd\n"
+                   "\tstorel %fd64, %out\n\tstorel 0, %o8\n\tret\n"
+                   "@fail\n"
+                   "\tcall $freeaddrinfo(l %head)\n"
+                   "\t%le =w loadsw %lep\n"
+                   "\tjnz %le, @ferrno, @fnoaddr\n"
+                   "@fnoaddr\n"
+                   "\t%fe0 =l call $simple_net_err(l $net_p_conn, l $net_no_addr)\n"
+                   "\tstorel -1, %out\n\tstorel %fe0, %o8\n\tret\n"
+                   "@ferrno\n"
+                   "\t%fe1 =l call $simple_net_errno(l $net_p_conn, w %le)\n"
+                   "\tstorel -1, %out\n\tstorel %fe1, %o8\n\tret\n}\n"
+                   "function $simple_tcp_listen(l %out, l %host, l %port) {\n@start\n"
+                   "\t%o8 =l add %out, 8\n"
+                   "\t%pneg =w csltl %port, 0\n"
+                   "\t%pbig =w csgtl %port, 65535\n"
+                   "\t%pbad =w or %pneg, %pbig\n"
+                   "\tjnz %pbad, @badp, @gai\n"
+                   "@badp\n"
+                   "\t%be =l call $simple_net_err(l $net_p_listen, l $net_inv_port)\n"
+                   "\tstorel -1, %out\n\tstorel %be, %o8\n\tret\n"
+                   "@gai\n"
+                   "\t%hints =l alloc8 48\n"
+                   "\tcall $memset(l %hints, w 0, l 48)\n"
+                   "\t%hst =l add %hints, 8\n\tstorew 1, %hst\n"
+                   "\t%hlp =l sub %host, 8\n\t%hlen =l loadl %hlp\n"
+                   "\t%nodep =l alloc8 8\n"
+                   "\tjnz %hlen, @hnonempty, @hempty\n"
+                   "@hempty\n"
+                   "\tstorew 1, %hints\n"
+                   "\tstorel 0, %nodep\n"
+                   "\tjmp @dogai\n"
+                   "@hnonempty\n"
+                   "\tstorel %host, %nodep\n"
+                   "@dogai\n"
+                   "\t%node =l loadl %nodep\n"
+                   "\t%pbuf =l alloc8 16\n"
+                   "\tcall $snprintf(l %pbuf, l 16, l $net_port_fmt, ..., l %port)\n"
+                   "\t%res =l alloc8 8\n\tstorel 0, %res\n"
+                   "\t%gr =w call $getaddrinfo(l %node, l %pbuf, l %hints, l %res)\n"
+                   "\tjnz %gr, @gfail, @loopinit\n"
+                   "@gfail\n"
+                   "\t%gm =l call $gai_strerror(w %gr)\n"
+                   "\t%ge =l call $simple_net_err(l $net_p_gai, l %gm)\n"
+                   "\tstorel -1, %out\n\tstorel %ge, %o8\n\tret\n"
+                   "@loopinit\n"
+                   "\t%head =l loadl %res\n"
+                   "\t%rpp =l alloc8 8\n\tstorel %head, %rpp\n"
+                   "\t%lep =l alloc4 4\n\tstorew 0, %lep\n"
+                   "\t%one =l alloc4 4\n\tstorew 1, %one\n"
+                   "@loop\n"
+                   "\t%rp =l loadl %rpp\n"
+                   "\tjnz %rp, @try, @fail\n"
+                   "@try\n"
+                   "\t%fp =l add %rp, 4\n\t%fam =w loadsw %fp\n"
+                   "\t%sp =l add %rp, 8\n\t%st =w loadsw %sp\n"
+                   "\t%pp =l add %rp, 12\n\t%pr =w loadsw %pp\n"
+                   "\t%alp =l add %rp, 16\n\t%alen =w loadw %alp\n"
+                   "\t%adp =l add %rp, " << aiAddrOff << "\n\t%addr =l loadl %adp\n"
+                   "\t%nxp =l add %rp, 40\n\t%next =l loadl %nxp\n"
+                   "\tstorel %next, %rpp\n"
+                   "\t%fd =w call $socket(w %fam, w %st, w %pr)\n"
+                   "\t%fsbad =w csltw %fd, 0\n"
+                   "\tjnz %fsbad, @save_err, @dobind\n"
+                   "@dobind\n"
+                   "\tcall $setsockopt(w %fd, w " << solSocket << ", w " << soReuseAddr << ", l %one, w 4)\n"
+                   << setNoSigpipe <<
+                   "\t%br =w call $bind(w %fd, l %addr, w %alen)\n"
+                   "\tjnz %br, @cclose, @dolisten\n"
+                   "@dolisten\n"
+                   "\t%lr =w call $listen(w %fd, w 64)\n"
+                   "\tjnz %lr, @cclose, @ok\n"
+                   "@cclose\n"
+                   "\t%ep1 =l call " << errnoFn << "()\n"
+                   "\t%e1 =w loadsw %ep1\n\tstorew %e1, %lep\n"
+                   "\tcall $close(w %fd)\n"
+                   "\tjmp @loop\n"
+                   "@save_err\n"
+                   "\t%ep2 =l call " << errnoFn << "()\n"
+                   "\t%e2 =w loadsw %ep2\n\tstorew %e2, %lep\n"
+                   "\tjmp @loop\n"
+                   "@ok\n"
+                   "\tcall $freeaddrinfo(l %head)\n"
+                   "\t%fd64 =l extsw %fd\n"
+                   "\tstorel %fd64, %out\n\tstorel 0, %o8\n\tret\n"
+                   "@fail\n"
+                   "\tcall $freeaddrinfo(l %head)\n"
+                   "\t%le =w loadsw %lep\n"
+                   "\tjnz %le, @ferrno, @fnoaddr\n"
+                   "@fnoaddr\n"
+                   "\t%fe0 =l call $simple_net_err(l $net_p_listen, l $net_no_addr)\n"
+                   "\tstorel -1, %out\n\tstorel %fe0, %o8\n\tret\n"
+                   "@ferrno\n"
+                   "\t%fe1 =l call $simple_net_errno(l $net_p_listen, w %le)\n"
+                   "\tstorel -1, %out\n\tstorel %fe1, %o8\n\tret\n}\n"
+                   "function $simple_tcp_accept(l %out, l %fd) {\n@start\n"
+                   "\t%o8 =l add %out, 8\n"
+                   "\t%fneg =w csltl %fd, 0\n"
+                   "\t%fbig =w csgtl %fd, 2147483647\n"
+                   "\t%fbad =w or %fneg, %fbig\n"
+                   "\tjnz %fbad, @badfd, @run\n"
+                   "@badfd\n"
+                   "\t%be =l call $simple_net_err(l $net_p_accept, l $net_inv_fd)\n"
+                   "\tstorel -1, %out\n\tstorel %be, %o8\n\tret\n"
+                   "@run\n"
+                   "\t%fdw =w copy %fd\n"
+                   "@loop\n"
+                   "\t%cfd =w call $accept(w %fdw, l 0, l 0)\n"
+                   "\t%cbad =w csltw %cfd, 0\n"
+                   "\tjnz %cbad, @chk, @ok\n"
+                   "@chk\n"
+                   "\t%ep =l call " << errnoFn << "()\n"
+                   "\t%err =w loadsw %ep\n"
+                   "\t%intr =w ceqw %err, 4\n"
+                   "\tjnz %intr, @loop, @fail\n"
+                   "@fail\n"
+                   "\t%fe =l call $simple_net_errno(l $net_p_accept, w %err)\n"
+                   "\tstorel -1, %out\n\tstorel %fe, %o8\n\tret\n"
+                   "@ok\n"
+                   << setNoSigpipeCfd <<
+                   "\t%cfd64 =l extsw %cfd\n"
+                   "\tstorel %cfd64, %out\n\tstorel 0, %o8\n\tret\n}\n"
+                   "function $simple_tcp_port(l %out, l %fd) {\n@start\n"
+                   "\t%o8 =l add %out, 8\n"
+                   "\t%fneg =w csltl %fd, 0\n"
+                   "\t%fbig =w csgtl %fd, 2147483647\n"
+                   "\t%fbad =w or %fneg, %fbig\n"
+                   "\tjnz %fbad, @badfd, @run\n"
+                   "@badfd\n"
+                   "\t%be =l call $simple_net_err(l $net_p_gsn, l $net_inv_fd)\n"
+                   "\tstorel -1, %out\n\tstorel %be, %o8\n\tret\n"
+                   "@run\n"
+                   "\t%fdw =w copy %fd\n"
+                   "\t%ss =l alloc8 128\n"
+                   "\tcall $memset(l %ss, w 0, l 128)\n"
+                   "\t%sl =l alloc4 4\n\tstorew 128, %sl\n"
+                   "\t%r =w call $getsockname(w %fdw, l %ss, l %sl)\n"
+                   "\tjnz %r, @fail, @parse\n"
+                   "@fail\n"
+                   "\t%ep =l call " << errnoFn << "()\n"
+                   "\t%err =w loadsw %ep\n"
+                   "\t%fe =l call $simple_net_errno(l $net_p_gsn, w %err)\n"
+                   "\tstorel -1, %out\n\tstorel %fe, %o8\n\tret\n"
+                   "@parse\n"
+                   << loadFamily <<
+                   "\t%is4 =w ceqw %fam, 2\n"
+                   "\t%is6 =w ceqw %fam, " << afInet6 << "\n"
+                   "\t%okf =w or %is4, %is6\n"
+                   "\tjnz %okf, @port, @unsup\n"
+                   "@unsup\n"
+                   "\t%ue =l call $simple_net_err(l $net_p_gsn, l $net_unsup_fam)\n"
+                   "\tstorel -1, %out\n\tstorel %ue, %o8\n\tret\n"
+                   "@port\n"
+                   "\t%p2 =l add %ss, 2\n\t%b0 =w loadub %p2\n"
+                   "\t%p3 =l add %ss, 3\n\t%b1 =w loadub %p3\n"
+                   "\t%hi =w shl %b0, 8\n\t%pw =w or %hi, %b1\n"
+                   "\t%pl =l extuw %pw\n"
+                   "\tstorel %pl, %out\n\tstorel 0, %o8\n\tret\n}\n"
+                   "function l $simple_net_send(l %fd, l %data) {\n@start\n"
+                   "\t%fneg =w csltl %fd, 0\n"
+                   "\t%fbig =w csgtl %fd, 2147483647\n"
+                   "\t%fbad =w or %fneg, %fbig\n"
+                   "\tjnz %fbad, @badfd, @run\n"
+                   "@badfd\n"
+                   "\t%be =l call $simple_net_err(l $net_p_send, l $net_inv_fd)\n"
+                   "\tret %be\n"
+                   "@run\n"
+                   "\t%fdw =w copy %fd\n"
+                   "\t%lp =l sub %data, 8\n\t%len =l loadl %lp\n"
+                   "\t%sp =l alloc8 8\n\tstorel 0, %sp\n"
+                   "@loop\n"
+                   "\t%s =l loadl %sp\n"
+                   "\t%done =w csgel %s, %len\n"
+                   "\tjnz %done, @ok, @tx\n"
+                   "@tx\n"
+                   "\t%ptr =l add %data, %s\n"
+                   "\t%rem =l sub %len, %s\n"
+                   "\t%n =l call $send(w %fdw, l %ptr, l %rem, w " << msgNoSignal << ")\n"
+                   "\t%neg =w csltl %n, 0\n"
+                   "\tjnz %neg, @chk, @chkz\n"
+                   "@chk\n"
+                   "\t%ep =l call " << errnoFn << "()\n"
+                   "\t%err =w loadsw %ep\n"
+                   "\t%intr =w ceqw %err, 4\n"
+                   "\tjnz %intr, @loop, @fail\n"
+                   "@fail\n"
+                   "\t%fe =l call $simple_net_errno(l $net_p_send, w %err)\n"
+                   "\tret %fe\n"
+                   "@chkz\n"
+                   "\t%z =w ceql %n, 0\n"
+                   "\tjnz %z, @closed, @adv\n"
+                   "@closed\n"
+                   "\t%ce =l call $simple_net_err(l $net_p_send, l $net_closed)\n"
+                   "\tret %ce\n"
+                   "@adv\n"
+                   "\t%s2 =l add %s, %n\n\tstorel %s2, %sp\n"
+                   "\tjmp @loop\n"
+                   "@ok\n"
+                   "\tret 0\n}\n"
+                   "function $simple_net_recv(l %out, l %fd, l %max) {\n@start\n"
+                   "\t%o8 =l add %out, 8\n"
+                   "\t%es =l add $simple_str_empty, 16\n"
+                   "\t%fneg =w csltl %fd, 0\n"
+                   "\t%fbig =w csgtl %fd, 2147483647\n"
+                   "\t%fbad =w or %fneg, %fbig\n"
+                   "\tjnz %fbad, @badfd, @chkm\n"
+                   "@badfd\n"
+                   "\t%be =l call $simple_net_err(l $net_p_recv, l $net_inv_fd)\n"
+                   "\tstorel %es, %out\n\tstorel %be, %o8\n\tret\n"
+                   "@chkm\n"
+                   "\t%mneg =w csltl %max, 0\n"
+                   "\tjnz %mneg, @negm, @chkmz\n"
+                   "@negm\n"
+                   "\t%me =l call $simple_net_err(l $net_p_recv, l $net_neg_max)\n"
+                   "\tstorel %es, %out\n\tstorel %me, %o8\n\tret\n"
+                   "@chkmz\n"
+                   "\t%mz =w ceql %max, 0\n"
+                   "\tjnz %mz, @eof, @alloc\n"
+                   "@eof\n"
+                   "\tstorel %es, %out\n\tstorel 0, %o8\n\tret\n"
+                   "@alloc\n"
+                   "\t%asz =l add %max, 17\n"
+                   "\t%h =l call $malloc(l %asz)\n"
+                   "\tjnz %h, @run, @oom\n"
+                   "@oom\n"
+                   "\t%oe =l call $simple_net_err(l $net_p_recv, l $net_oom)\n"
+                   "\tstorel %es, %out\n\tstorel %oe, %o8\n\tret\n"
+                   "@run\n"
+                   "\t%fdw =w copy %fd\n"
+                   "\t%p =l add %h, 16\n"
+                   "@loop\n"
+                   "\t%n =l call $recv(w %fdw, l %p, l %max, w 0)\n"
+                   "\t%neg =w csltl %n, 0\n"
+                   "\tjnz %neg, @chk, @chkz\n"
+                   "@chk\n"
+                   "\t%ep =l call " << errnoFn << "()\n"
+                   "\t%err =w loadsw %ep\n"
+                   "\t%intr =w ceqw %err, 4\n"
+                   "\tjnz %intr, @loop, @fail\n"
+                   "@fail\n"
+                   "\tcall $free(l %h)\n"
+                   "\t%fe =l call $simple_net_errno(l $net_p_recv, w %err)\n"
+                   "\tstorel %es, %out\n\tstorel %fe, %o8\n\tret\n"
+                   "@chkz\n"
+                   "\t%z =w ceql %n, 0\n"
+                   "\tjnz %z, @eof_free, @got\n"
+                   "@eof_free\n"
+                   "\tcall $free(l %h)\n"
+                   "\tstorel %es, %out\n\tstorel 0, %o8\n\tret\n"
+                   "@got\n"
+                   "\t%hp =l alloc8 8\n\tstorel %h, %hp\n"
+                   "\t%smaller =w csltl %n, %max\n"
+                   "\tjnz %smaller, @shrink, @fin\n"
+                   "@shrink\n"
+                   "\t%nsz =l add %n, 17\n"
+                   "\t%h2 =l call $realloc(l %h, l %nsz)\n"
+                   "\tjnz %h2, @useshrink, @fin\n"
+                   "@useshrink\n"
+                   "\tstorel %h2, %hp\n"
+                   "@fin\n"
+                   "\t%hf =l loadl %hp\n"
+                   "\tstorel 1, %hf\n"
+                   "\t%hl =l add %hf, 8\n\tstorel %n, %hl\n"
+                   "\t%pf =l add %hf, 16\n"
+                   "\t%nul =l add %pf, %n\n\tstoreb 0, %nul\n"
+                   "\tstorel %pf, %out\n\tstorel 0, %o8\n\tret\n}\n"
+                   "function l $simple_net_close(l %fd) {\n@start\n"
+                   "\t%fneg =w csltl %fd, 0\n"
+                   "\t%fbig =w csgtl %fd, 2147483647\n"
+                   "\t%fbad =w or %fneg, %fbig\n"
+                   "\tjnz %fbad, @badfd, @run\n"
+                   "@badfd\n"
+                   "\t%be =l call $simple_net_err(l $net_p_close, l $net_inv_fd)\n"
+                   "\tret %be\n"
+                   "@run\n"
+                   "\t%fdw =w copy %fd\n"
+                   "\t%r =w call $close(w %fdw)\n"
+                   "\t%bad =w csltw %r, 0\n"
+                   "\tjnz %bad, @fail, @ok\n"
+                   "@fail\n"
+                   "\t%ep =l call " << errnoFn << "()\n"
+                   "\t%err =w loadsw %ep\n"
+                   "\t%fe =l call $simple_net_errno(l $net_p_close, w %err)\n"
+                   "\tret %fe\n"
+                   "@ok\n"
+                   "\tret 0\n}\n";
+        }
         if (needList_) mod << listRuntime();
         if (needMap_) mod << mapRuntime();
         return mod.str();
@@ -831,6 +1238,7 @@ private:
     bool needCBytes_ = false;
     bool needClock_ = false;
     bool needErrno_ = false;
+    bool needNet_ = false;
     bool isApple_ = false;
 
     // the module under construction
@@ -978,8 +1386,11 @@ private:
 
     // Multi-return BUILTINS (v0.85 IO): their result types, or empty.
     static std::vector<Type> builtinRets(const std::string& name) {
-        if (name == "read_file")
+        if (name == "read_file" || name == "net_recv")
             return {Type{TypeKind::Str}, Type{TypeKind::Error}};
+        if (name == "tcp_connect" || name == "tcp_listen" ||
+            name == "tcp_accept" || name == "tcp_port")
+            return {intType(), Type{TypeKind::Error}};
         return {};
     }
     static long roundUp(long v, long a) { return (v + a - 1) / a * a; }
@@ -4321,6 +4732,46 @@ private:
             std::string n = genExpr(*e.args[0]);
             emit("call $simple_sleep_ms(l " + n + ")");
             return "";
+        }
+        if (e.str == "tcp_connect" || e.str == "tcp_listen") {
+            needNet_ = true;
+            std::string buf = hiddenSlot("ret", 16);
+            std::string h = genExpr(*e.args[0]);
+            std::string p = genExpr(*e.args[1]);
+            emit("call $simple_" + e.str + "(l " + buf + ", l " + h + ", l " + p + ")");
+            return buf;
+        }
+        if (e.str == "tcp_accept" || e.str == "tcp_port") {
+            needNet_ = true;
+            std::string buf = hiddenSlot("ret", 16);
+            std::string fd = genExpr(*e.args[0]);
+            emit("call $simple_" + e.str + "(l " + buf + ", l " + fd + ")");
+            return buf;
+        }
+        if (e.str == "net_send") {
+            needNet_ = true;
+            std::string fd = genExpr(*e.args[0]);
+            std::string d = genExpr(*e.args[1]);
+            std::string t = newTmp();
+            emit(t + " =l call $simple_net_send(l " + fd + ", l " + d + ")");
+            pushTemp(t, e.type); // owned error (or null = ok)
+            return t;
+        }
+        if (e.str == "net_recv") {
+            needNet_ = true;
+            std::string buf = hiddenSlot("ret", 16);
+            std::string fd = genExpr(*e.args[0]);
+            std::string m = genExpr(*e.args[1]);
+            emit("call $simple_net_recv(l " + buf + ", l " + fd + ", l " + m + ")");
+            return buf;
+        }
+        if (e.str == "net_close") {
+            needNet_ = true;
+            std::string fd = genExpr(*e.args[0]);
+            std::string t = newTmp();
+            emit(t + " =l call $simple_net_close(l " + fd + ")");
+            pushTemp(t, e.type); // owned error (or null = ok)
+            return t;
         }
         if (e.str == "str_from") {
             needCBytes_ = true;

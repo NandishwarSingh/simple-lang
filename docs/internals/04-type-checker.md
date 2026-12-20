@@ -163,3 +163,13 @@ returns `void`.
 
 A zero-argument built-in typed `int`, allowed only under `requireUnsafe`, and
 reserved like the other built-ins (no redefining, no `spawn`).
+
+## TCP built-ins (`tcp_connect`, `tcp_listen`, `tcp_accept`, `tcp_port`, `net_send`, `net_recv`, `net_close`)
+
+All seven are safe (no `requireUnsafe`), registered in the built-in
+redefine/spawn guards, and checked in `checkExpr`. `tcp_connect`,
+`tcp_listen`, `tcp_accept`, `tcp_port` return `Multi` `(int, error)` via
+`builtinRets`; `net_recv` returns `Multi` `(str, error)`; `net_send` and
+`net_close` return `error`. String args (`host`, `data`) require `str`;
+integer args (`port`, `fd`, `max`) coerce literals and enforce strict
+64-bit signed `int`.
