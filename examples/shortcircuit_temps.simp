@@ -1,0 +1,33 @@
+// Regression: short-circuited || and && with RC temporaries on the RHS.
+struct Node {
+    key: str,
+    next: int,
+}
+
+fn id(s: str) -> str {
+    return s;
+}
+
+fn find(nodes: list Node, k: str) -> int {
+    let c = 0;
+    if (nodes[c].key == k || id(nodes[c].key) == k) {
+        return c;
+    }
+    return -1;
+}
+
+fn check_and(nodes: list Node, k: str) -> bool {
+    let c = 0;
+    if (nodes[c].key == "nope" && id(nodes[c].key) == k) {
+        return true;
+    }
+    return false;
+}
+
+fn main() {
+    let mut nodes = list Node;
+    push(nodes, Node { key: "msg", next: -1 });
+    print(find(nodes, "msg"));
+    print(find(nodes, "other"));
+    print(check_and(nodes, "msg"));
+}

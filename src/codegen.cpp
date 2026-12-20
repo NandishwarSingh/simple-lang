@@ -3832,11 +3832,17 @@ private:
             terminated_ = true;
             placeLabel(rhsL);
             // short-circuit: the right side runs only when the left side
-            // held (for &&) or failed (for ||), so it may assume that
+            // held (for &&) or failed (for ||), so it may assume that.
+            // Release RHS temporaries before jumping to endL so a
+            // short-circuit skip never leaves them undefined at flushTemps().
+            size_t tempMark = stmtTemps_.size();
             auto savedRanges = ranges_;
             refine(*e.lhs, isAnd);
             std::string b = genExpr(*e.rhs);
             ranges_ = savedRanges;
+            for (size_t ti = tempMark; ti < stmtTemps_.size(); ti++)
+                emitReleaseValue(stmtTemps_[ti].first, stmtTemps_[ti].second);
+            stmtTemps_.resize(tempMark);
             emit("storew " + b + ", " + slot);
             emit("jmp " + endL);
             terminated_ = true;

@@ -78,6 +78,9 @@ Binary ops map 1:1 to QBE instructions. Two interesting cases:
 - **`&&`/`||` short-circuit** — lowered to branches around the right-hand
   side, with the result passing through a dedicated (hoisted!) slot rather
   than a phi. `a && b`: if `a` is false, store 0 and skip `b` entirely.
+  Any `stmtTemps_` produced while evaluating `b` are released inside the
+  RHS block before joining `endL`, so a short-circuit skip can never
+  release an undefined register.
 - **`print`** — dispatches on the argument's sema-assigned type:
   `int` → `printf($fmt_int, ...)`, `str` → `puts`, `bool` → a tiny branch
   that `puts` either `$str_true` or `$str_false`.
@@ -181,7 +184,8 @@ on send, so refcounted memory never crosses a thread.
 - **Statement temporaries:** owned values not consumed into a variable
   (the `a + b` inside `print(a + b)`, a discarded call result) sit in
   `stmtTemps_` and are released at end of statement — also after every
-  `if`/`while`/`for` condition evaluation.
+  `if`/`while`/`for` condition evaluation (and, for `&&`/`||`, RHS
+  temporaries are released inside the RHS block before merging).
 - **Scope unwinding:** block ends release that scope's owned slots; loop
   bodies release theirs every iteration; `break`/`continue` unwind to the
   loop's recorded scope depth; `return` unwinds the whole function — with
