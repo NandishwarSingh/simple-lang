@@ -210,6 +210,11 @@ public:
             ioWriteL = strLabel("cannot write ");
         }
         if (needNet_) needErr_ = true;
+        if (needFiles_) {
+            needErr_ = true;
+            needErrno_ = true;
+            needList_ = true;
+        }
         if (needFmtInt_)
             mod << "data $fmt_int = { b \"%lld\", b 10, b 0 }\n";
         if (needFmtFlt_)
@@ -810,6 +815,151 @@ public:
                    "@done\n"
                    "\tret\n}\n";
         }
+        if (needFiles_) {
+            // Safe filesystem built-ins: append_file and list_dir.
+            // struct dirent.d_name offset: 21 on macOS/Darwin (64-bit ino_t), 19 on Linux glibc.
+            int dNameOff = isApple_ ? 21 : 19;
+            const char* errnoFn = isApple_ ? "$__error" : "$__errno_location";
+            mod << "data $files_ab = { b \"ab\", b 0 }\n"
+                   "data $files_app_pre = { b \"append_file: \", b 0 }\n"
+                   "data $files_dir_pre = { b \"list_dir: \", b 0 }\n"
+                   "data $files_unk_err = { b \"unknown error\", b 0 }\n"
+                   "function l $simple_files_err(l %pre, l %en) {\n@start\n"
+                   "\t%ew =w copy %en\n"
+                   "\t%cm =l call $strerror(w %ew)\n"
+                   "\t%mp =l alloc8 8\n"
+                   "\tstorel %cm, %mp\n"
+                   "\tjnz %cm, @ok, @unk\n"
+                   "@unk\n"
+                   "\tstorel $files_unk_err, %mp\n"
+                   "@ok\n"
+                   "\t%m =l loadl %mp\n"
+                   "\t%l1 =l call $strlen(l %pre)\n"
+                   "\t%l2 =l call $strlen(l %m)\n"
+                   "\t%tot =l add %l1, %l2\n"
+                   "\t%sz =l add %tot, 17\n"
+                   "\t%h =l call $malloc(l %sz)\n"
+                   "\tstorel 1, %h\n"
+                   "\t%hl =l add %h, 8\n\tstorel %tot, %hl\n"
+                   "\t%dst =l add %h, 16\n"
+                   "\tcall $memcpy(l %dst, l %pre, l %l1)\n"
+                   "\t%d2 =l add %dst, %l1\n"
+                   "\tcall $memcpy(l %d2, l %m, l %l2)\n"
+                   "\t%nul =l add %dst, %tot\n\tstoreb 0, %nul\n"
+                   "\tret %dst\n}\n"
+                   "function w $simple_str_cmp(l %a, l %b) {\n@start\n"
+                   "\t%sa =l loadl %a\n"
+                   "\t%sb =l loadl %b\n"
+                   "\t%r =w call $strcmp(l %sa, l %sb)\n"
+                   "\tret %r\n}\n"
+                   "function l $simple_append_file(l %path, l %data) {\n@start\n"
+                   "\t%f =l call $fopen(l %path, l $files_ab)\n"
+                   "\tjnz %f, @ok, @ofail\n"
+                   "@ofail\n"
+                   "\t%en1 =l call $simple_errno()\n"
+                   "\t%em1 =l call $simple_files_err(l $files_app_pre, l %en1)\n"
+                   "\tret %em1\n"
+                   "@ok\n"
+                   "\t%lp =l sub %data, 8\n\t%n =l loadl %lp\n"
+                   "\t%nz =w csgel %n, 1\n"
+                   "\tjnz %nz, @write, @close\n"
+                   "@write\n"
+                   "\t%wr =l call $fwrite(l %data, l 1, l %n, l %f)\n"
+                   "\t%bad =w cnel %wr, %n\n"
+                   "\tjnz %bad, @wfail, @close\n"
+                   "@wfail\n"
+                   "\t%en2 =l call $simple_errno()\n"
+                   "\tcall $fclose(l %f)\n"
+                   "\t%em2 =l call $simple_files_err(l $files_app_pre, l %en2)\n"
+                   "\tret %em2\n"
+                   "@close\n"
+                   "\t%cr =w call $fclose(l %f)\n"
+                   "\tjnz %cr, @cfail, @done\n"
+                   "@cfail\n"
+                   "\t%en3 =l call $simple_errno()\n"
+                   "\t%em3 =l call $simple_files_err(l $files_app_pre, l %en3)\n"
+                   "\tret %em3\n"
+                   "@done\n"
+                   "\tret 0\n}\n"
+                   "function $simple_list_dir(l %out, l %path) {\n@start\n"
+                   "\t%o8 =l add %out, 8\n"
+                   "\t%d =l call $opendir(l %path)\n"
+                   "\tjnz %d, @ok, @ofail\n"
+                   "@ofail\n"
+                   "\t%en1 =l call $simple_errno()\n"
+                   "\t%em1 =l call $simple_files_err(l $files_dir_pre, l %en1)\n"
+                   "\t%el =l call $simple_list_new(l 8)\n"
+                   "\tstorel %el, %out\n\tstorel %em1, %o8\n\tret\n"
+                   "@ok\n"
+                   "\t%list =l call $simple_list_new(l 8)\n"
+                   "@loop\n"
+                   "\t%ep0 =l call " << errnoFn << "()\n"
+                   "\tstorew 0, %ep0\n"
+                   "\t%ent =l call $readdir(l %d)\n"
+                   "\tjnz %ent, @entry, @end\n"
+                   "@entry\n"
+                   "\t%name =l add %ent, " << dNameOff << "\n"
+                   "\t%c0 =w loadub %name\n"
+                   "\t%dot0 =w ceqw %c0, 46\n"
+                   "\tjnz %dot0, @chk1, @keep\n"
+                   "@chk1\n"
+                   "\t%p1 =l add %name, 1\n\t%c1 =w loadub %p1\n"
+                   "\tjnz %c1, @chk2, @loop\n"
+                   "@chk2\n"
+                   "\t%dot1 =w ceqw %c1, 46\n"
+                   "\tjnz %dot1, @chk3, @keep\n"
+                   "@chk3\n"
+                   "\t%p2 =l add %name, 2\n\t%c2 =w loadub %p2\n"
+                   "\tjnz %c2, @keep, @loop\n"
+                   "@keep\n"
+                   "\t%sl =l call $strlen(l %name)\n"
+                   "\t%hsz =l add %sl, 17\n"
+                   "\t%h =l call $malloc(l %hsz)\n"
+                   "\tstorel 1, %h\n"
+                   "\t%hl =l add %h, 8\n\tstorel %sl, %hl\n"
+                   "\t%dst =l add %h, 16\n"
+                   "\tcall $memcpy(l %dst, l %name, l %sl)\n"
+                   "\t%nul =l add %dst, %sl\n\tstoreb 0, %nul\n"
+                   "\tcall $simple_list_reserve(l %list)\n"
+                   "\t%llp =l add %list, 8\n\t%ln =l loadl %llp\n"
+                   "\t%ldp =l add %list, 32\n\t%ld =l loadl %ldp\n"
+                   "\t%off =l mul %ln, 8\n\t%slot =l add %ld, %off\n"
+                   "\tstorel %dst, %slot\n"
+                   "\t%ln1 =l add %ln, 1\n\tstorel %ln1, %llp\n"
+                   "\tjmp @loop\n"
+                   "@end\n"
+                   "\t%enr =l call $simple_errno()\n"
+                   "\tcall $closedir(l %d)\n"
+                   "\tjnz %enr, @rerr, @sort\n"
+                   "@rerr\n"
+                   "\t%flp =l add %list, 8\n\t%fln =l loadl %flp\n"
+                   "\t%fdp =l add %list, 32\n\t%fd =l loadl %fdp\n"
+                   "\t%fip =l alloc8 8\n\tstorel 0, %fip\n"
+                   "@floop\n"
+                   "\t%fi =l loadl %fip\n"
+                   "\t%fmo =w csltl %fi, %fln\n"
+                   "\tjnz %fmo, @fbody, @fdone\n"
+                   "@fbody\n"
+                   "\t%foff =l mul %fi, 8\n\t%fa =l add %fd, %foff\n"
+                   "\t%fs =l loadl %fa\n\t%fh =l sub %fs, 16\n"
+                   "\tcall $free(l %fh)\n"
+                   "\t%fi1 =l add %fi, 1\n\tstorel %fi1, %fip\n"
+                   "\tjmp @floop\n"
+                   "@fdone\n"
+                   "\tcall $free(l %fd)\n\tcall $free(l %list)\n"
+                   "\t%em2 =l call $simple_files_err(l $files_dir_pre, l %enr)\n"
+                   "\t%el2 =l call $simple_list_new(l 8)\n"
+                   "\tstorel %el2, %out\n\tstorel %em2, %o8\n\tret\n"
+                   "@sort\n"
+                   "\t%slp =l add %list, 8\n\t%sln =l loadl %slp\n"
+                   "\t%gt1 =w csgtl %sln, 1\n"
+                   "\tjnz %gt1, @dosort, @ret\n"
+                   "@dosort\n"
+                   "\t%sdp =l add %list, 32\n\t%sd =l loadl %sdp\n"
+                   "\tcall $qsort(l %sd, l %sln, l 8, l $simple_str_cmp)\n"
+                   "@ret\n"
+                   "\tstorel %list, %out\n\tstorel 0, %o8\n\tret\n}\n";
+        }
         if (needNet_) {
             // Safe TCP networking built-ins (target-aware for Apple vs Linux).
             // struct addrinfo swaps ai_canonname and ai_addr between Darwin and Linux:
@@ -1238,6 +1388,7 @@ private:
     bool needCBytes_ = false;
     bool needClock_ = false;
     bool needErrno_ = false;
+    bool needFiles_ = false;
     bool needNet_ = false;
     bool isApple_ = false;
 
@@ -1391,6 +1542,12 @@ private:
         if (name == "tcp_connect" || name == "tcp_listen" ||
             name == "tcp_accept" || name == "tcp_port")
             return {intType(), Type{TypeKind::Error}};
+        if (name == "list_dir") {
+            Type ls;
+            ls.kind = TypeKind::List;
+            ls.elem = std::make_shared<Type>(Type{TypeKind::Str});
+            return {ls, Type{TypeKind::Error}};
+        }
         return {};
     }
     static long roundUp(long v, long a) { return (v + a - 1) / a * a; }
@@ -4557,6 +4714,22 @@ private:
             emit(t + " =l call $simple_write_file(l " + p + ", l " + d + ")");
             pushTemp(t, e.type); // owned error (or null = ok)
             return t;
+        }
+        if (e.str == "append_file") {
+            needFiles_ = true;
+            std::string p = genExpr(*e.args[0]);
+            std::string d = genExpr(*e.args[1]);
+            std::string t = newTmp();
+            emit(t + " =l call $simple_append_file(l " + p + ", l " + d + ")");
+            pushTemp(t, e.type); // owned error (or null = ok)
+            return t;
+        }
+        if (e.str == "list_dir") {
+            needFiles_ = true;
+            std::string buf = hiddenSlot("ret", 16);
+            std::string p = genExpr(*e.args[0]);
+            emit("call $simple_list_dir(l " + buf + ", l " + p + ")");
+            return buf;
         }
         if (e.str == "exit") {
             // only legal as a bare statement (void), so the pending temps are

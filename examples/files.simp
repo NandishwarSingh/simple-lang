@@ -1,0 +1,60 @@
+// files.simp : safe append_file and list_dir built-ins.
+//
+// Creates a fresh temp directory under /tmp (via mkdtemp), appends twice to a
+// file and reads it back, creates three files in unsorted order and verifies
+// list_dir returns only their names sorted bytewise (no "." or ".."), checks
+// the error path for a missing directory, and cleans up.
+
+extern fn mkdtemp(tmpl: *u8) -> *u8;
+extern fn strdup(s: str) -> *u8;
+extern fn free(p: *u8);
+extern fn unlink(path: str) -> i32;
+extern fn rmdir(path: str) -> i32;
+
+fn main() {
+    let mut dir = "";
+    unsafe {
+        let buf = strdup("/tmp/simple_files_XXXXXX");
+        let res = mkdtemp(buf);
+        if (res != null) {
+            dir = cstr(res);
+        }
+        free(buf);
+    }
+    if (len(dir) == 0) {
+        print("mkdtemp failed");
+        exit(1);
+    }
+
+    let log_path = dir + "/log.txt";
+    let e1 = append_file(log_path, "first\n");
+    let e2 = append_file(log_path, "second\n");
+    let (txt, e3) = read_file(log_path);
+    print(e1 == ok && e2 == ok && e3 == ok);
+    print(txt == "first\nsecond\n");
+
+    let p_c = dir + "/zebra.txt";
+    let p_a = dir + "/alpha.txt";
+    let p_b = dir + "/middle.txt";
+    let w1 = write_file(p_c, "c");
+    let w2 = write_file(p_a, "a");
+    let w3 = write_file(p_b, "b");
+    print(w1 == ok && w2 == ok && w3 == ok);
+
+    let (entries, le) = list_dir(dir);
+    print(le == ok && len(entries) == 4);
+    for (i in 0..len(entries)) {
+        print(entries[i]);
+    }
+
+    let (miss, me) = list_dir(dir + "/does_not_exist");
+    print(me != ok && len(miss) == 0);
+
+    unsafe {
+        let _u1 = unlink(log_path);
+        let _u2 = unlink(p_a);
+        let _u3 = unlink(p_b);
+        let _u4 = unlink(p_c);
+        let _rd = rmdir(dir);
+    }
+}

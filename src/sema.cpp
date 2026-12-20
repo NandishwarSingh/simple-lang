@@ -110,7 +110,8 @@ private:
                 f.name == "errno" ||
                 f.name == "tcp_connect" || f.name == "tcp_listen" ||
                 f.name == "tcp_accept" || f.name == "tcp_port" ||
-                f.name == "net_send" || f.name == "net_recv" || f.name == "net_close")
+                f.name == "net_send" || f.name == "net_recv" || f.name == "net_close" ||
+                f.name == "append_file" || f.name == "list_dir")
                 err(f.line, "'" + f.name + "' is a built-in function and cannot be redefined");
             for (Function* g : fns_[f.name]) {
                 if (g->fileId == f.fileId)
@@ -375,6 +376,12 @@ private:
         if (name == "tcp_connect" || name == "tcp_listen" ||
             name == "tcp_accept" || name == "tcp_port")
             return {intType(), Type{TypeKind::Error}};
+        if (name == "list_dir") {
+            Type ls;
+            ls.kind = TypeKind::List;
+            ls.elem = std::make_shared<Type>(Type{TypeKind::Str});
+            return {ls, Type{TypeKind::Error}};
+        }
         return {};
     }
 
@@ -558,7 +565,8 @@ private:
                 call.str == "errno" ||
                 call.str == "tcp_connect" || call.str == "tcp_listen" ||
                 call.str == "tcp_accept" || call.str == "tcp_port" ||
-                call.str == "net_send" || call.str == "net_recv" || call.str == "net_close")
+                call.str == "net_send" || call.str == "net_recv" || call.str == "net_close" ||
+                call.str == "append_file" || call.str == "list_dir")
                 err(s.line, "cannot spawn built-in functions");
             checkExpr(call);
             Function* f = byLink_.at(call.str);
@@ -1186,6 +1194,29 @@ private:
                                                  " must be a str, got " + tn(at));
                 }
                 e.type = {TypeKind::Error};
+                break;
+            }
+            if (e.qual.empty() && e.str == "append_file") {
+                if (e.args.size() != 2)
+                    err(e.line, "append_file takes a path and contents: "
+                                "append_file(\"a.txt\", data)");
+                for (int k = 0; k < 2; k++) {
+                    Type at = checkExpr(*e.args[k]);
+                    if (at.kind != TypeKind::Str)
+                        err(e.args[k]->line, std::string(k == 0 ? "append_file's path"
+                                                                : "append_file's contents") +
+                                                 " must be a str, got " + tn(at));
+                }
+                e.type = {TypeKind::Error};
+                break;
+            }
+            if (e.qual.empty() && e.str == "list_dir") {
+                if (e.args.size() != 1)
+                    err(e.line, "list_dir takes one directory path: list_dir(\".\")");
+                Type pt = checkExpr(*e.args[0]);
+                if (pt.kind != TypeKind::Str)
+                    err(e.args[0]->line, "list_dir's path must be a str, got " + tn(pt));
+                e.type = {TypeKind::Multi}; // (list str, error) — see builtinRets
                 break;
             }
             if (e.qual.empty() && e.str == "exit") {

@@ -289,6 +289,8 @@ tcp_port(fd)           // (int, error): local bound port via getsockname
 net_send(fd, data)     // error: send all bytes (EINTR loop, no SIGPIPE)
 net_recv(fd, max)      // (str, error): recv up to max bytes ("" at EOF)
 net_close(fd)          // error: close socket fd
+append_file(path, d)   // error: create if missing and append (O_APPEND)
+list_dir(path)         // (list str, error): entry names, no "."/"..", byte-sorted
 ```
 
 ### Modules

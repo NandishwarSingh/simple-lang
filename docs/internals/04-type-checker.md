@@ -173,3 +173,10 @@ redefine/spawn guards, and checked in `checkExpr`. `tcp_connect`,
 `net_close` return `error`. String args (`host`, `data`) require `str`;
 integer args (`port`, `fd`, `max`) coerce literals and enforce strict
 64-bit signed `int`.
+
+## Filesystem built-ins (`append_file`, `list_dir`)
+
+Both are safe (no `requireUnsafe`), registered in the built-in
+redefine/spawn guards, and checked in `checkExpr`. `append_file` takes two
+`str` arguments and returns `error`. `list_dir` takes one `str` argument and
+returns `Multi` `(list str, error)` via `builtinRets`.

@@ -1,0 +1,9 @@
+true
+true
+true
+true
+alpha.txt
+log.txt
+middle.txt
+zebra.txt
+true

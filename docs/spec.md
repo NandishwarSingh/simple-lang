@@ -336,6 +336,13 @@ user code, so `lib/json.simp` has no `unsafe` at all. See `lib/README.md`.
   EOF. Target-aware for Apple vs Linux: `struct addrinfo` swaps
   `ai_canonname`/`ai_addr`, socket constants differ, and `SIGPIPE` is
   suppressed with `SO_NOSIGPIPE` (Apple) or `MSG_NOSIGNAL` (Linux).
+- `append_file(path, data)` / `list_dir(path)` — safe filesystem built-ins
+  (no `unsafe` required). `append_file(path: str, data: str) -> error`
+  opens with `"ab"` (`O_APPEND`, creating the file if missing) and writes
+  all bytes. `list_dir(path: str) -> (list str, error)` returns entry names
+  only (excluding `"."` and `".."`), sorted bytewise with `qsort` + `strcmp`
+  so output is identical across OSes (`struct dirent.d_name` offset is
+  target-aware: 21 on macOS, 19 on Linux).
 
 ---
 

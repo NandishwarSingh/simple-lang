@@ -166,6 +166,18 @@ on `EINTR`) and avoids `SIGPIPE` (`SO_NOSIGPIPE` on macOS, `MSG_NOSIGNAL` on
 Linux), so writing to a closed peer returns an `error` value instead of
 terminating the process.
 
+## Appending and listing directories
+
+Two more safe built-ins round out basic file work:
+
+```simp
+let ae = append_file("log.txt", "another line\n");  // creates if missing, O_APPEND
+let (names, le) = list_dir(".");                    // no "." or "..", sorted bytewise
+```
+
+`list_dir` excludes `.` and `..` and sorts names bytewise, so the order is
+identical on macOS and Linux.
+
 ---
 
 **Next:** [Maps →](14-maps.md)

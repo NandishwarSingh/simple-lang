@@ -105,6 +105,14 @@ Binary ops map 1:1 to QBE instructions. Two interesting cases:
   Linux). Multi-return helpers fill a 16-byte buffer matching `builtinRets`;
   `net_recv` shrinks oversized allocations with `realloc` and returns the
   immortal empty string at EOF.
+- **`append_file` / `list_dir`** — gated by `needFiles_` (which also sets
+  `needErr_`, `needErrno_`, and `needList_`). `$simple_append_file` uses
+  portable `fopen(path, "ab")` + `fwrite` + `fclose` and formats errors
+  with `$simple_errno()` + `strerror`. `$simple_list_dir` uses
+  `opendir`/`readdir`/`closedir`, target-aware `struct dirent.d_name`
+  offset (`21` macOS / `19` Linux), skips `"."` and `".."`, clears `errno`
+  around `readdir` to catch read errors without leaking, and sorts bytewise
+  with `qsort` + `strcmp`.
 - **`print`** — dispatches on the argument's sema-assigned type:
   `int` → `printf($fmt_int, ...)`, `str` → `puts`, `bool` → a tiny branch
   that `puts` either `$str_true` or `$str_false`.
