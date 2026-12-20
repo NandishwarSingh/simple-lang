@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the compiler
+        run: make simplec
+      - name: Examples and safety traps
+        run: make test
+      - name: Optimized and --no-opt print the same
+        run: |
+          mkdir -p build/diff
+          fail=0
+          for f in examples/*.simp; do
+            b=$(basename "$f" .simp)
+            case "$b" in plasma|raytracer|raytracer_pure) continue ;; esac
+            case "$b" in process) [ "$(uname)" = Darwin ] || continue ;; esac
+            in=/dev/null; [ -f "tests/stdin/$b.txt" ] && in="tests/stdin/$b.txt"
+            ./simplec "$f" -o "build/diff/$b.opt" > /dev/null
+            ./simplec "$f" --no-opt -o "build/diff/$b.noopt" > /dev/null
+            if ! cmp -s <("build/diff/$b.opt" < "$in" 2>&1) <("build/diff/$b.noopt" < "$in" 2>&1); then
+              echo "DIFF $b"; fail=1
+            fi
+          done
+          exit $fail
