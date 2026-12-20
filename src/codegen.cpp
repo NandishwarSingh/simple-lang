@@ -936,6 +936,19 @@ private:
                       << sc << ")\n";
                     f << "\tstorel " << c << ", " << addr << "\n";
                 }
+            } else if (ft.kind == TypeKind::List) {
+                needList_ = true;
+                if (mode == 'r') f << "\tcall $simple_list_retain(l " << v << ")\n";
+                else if (mode == 'd') {
+                    std::string dt = typeHasRc(*ft.elem) ? listElemDtor(ft) : "0";
+                    f << "\tcall $simple_list_release(l " << v << ", l " << dt << ")\n";
+                } else {
+                    std::string sc = typeHasRc(*ft.elem) ? listElemSendCopy(ft) : "0";
+                    std::string c = "%h" + std::to_string(++n);
+                    f << "\t" << c << " =l call $simple_list_copy(l " << v << ", l "
+                      << sc << ")\n";
+                    f << "\tstorel " << c << ", " << addr << "\n";
+                }
             } else { // Chan: copy of a handle = share it, so 'c' retains too
                 needChan_ = true;
                 f << "\tcall $simple_chan_" << (mode == 'd' ? "release" : "retain")
@@ -944,7 +957,8 @@ private:
         };
         f << "function " << name << "(l %p) {\n@start\n";
         if (t.kind == TypeKind::Str || t.kind == TypeKind::Chan ||
-            t.kind == TypeKind::Error || t.kind == TypeKind::Map) {
+            t.kind == TypeKind::Error || t.kind == TypeKind::Map ||
+            t.kind == TypeKind::List) {
             op("%p", t);
             f << "\tret\n}\n";
         } else if (t.kind == TypeKind::Struct) {

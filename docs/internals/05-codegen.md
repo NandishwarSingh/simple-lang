@@ -407,7 +407,10 @@ old reference), and `reserve` (grow).
   refcount is non-atomic — nothing heap-allocated is ever shared between
   threads. `spawnTramp` releases a list packet arg with
   `simple_list_release`, not the channel release (a real bug found and
-  fixed during the ray-tracer test).
+  fixed during the ray-tracer test). `rcHelper` likewise handles
+  `TypeKind::List` explicitly (`simple_list_retain` / `simple_list_release` /
+  `simple_list_copy` with element helpers) so structs or arrays containing
+  lists never fall through to the channel branch.
 - Element rc is handled by generated per-type helpers:
   `listElemRetain` / `listElemDtor` / `listElemSendCopy`, all no-ops
   (passed as 0) when the element type holds no rc.

@@ -1,0 +1,27 @@
+// Regression: returning a struct containing a list field (and nested str list).
+struct Doc {
+    items: list int,
+    tags: list str,
+    root: int,
+}
+
+fn make() -> (Doc, error) {
+    let mut xs = list int;
+    push(xs, 42);
+    push(xs, 7);
+    let mut ts = list str;
+    push(ts, "karma");
+    return Doc { items: xs, tags: ts, root: 0 }, ok;
+}
+
+fn main() {
+    let (d, e) = make();
+    if (e != ok) {
+        print(e.msg);
+        return;
+    }
+    print(len(d.items));
+    print(d.items[0]);
+    print(d.tags[0]);
+    print(d.root);
+}
