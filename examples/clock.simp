@@ -1,0 +1,23 @@
+// clock.simp: monotonic clock and sleep built-ins (no unsafe needed).
+fn main() {
+    let n1 = now_ns();
+    let n2 = now_ns();
+    print(n1 > 0);
+    print(n2 >= n1);
+
+    let m1 = now_ms();
+    let m2 = now_ms();
+    print(m1 > 0);
+    print(m2 >= m1);
+
+    sleep_ms(0);
+
+    let t0 = now_ms();
+    let ns0 = now_ns();
+    sleep_ms(20);
+    let t1 = now_ms();
+    let ns1 = now_ns();
+
+    print(t1 - t0 >= 20);
+    print(ns1 - ns0 >= 20000000);
+}

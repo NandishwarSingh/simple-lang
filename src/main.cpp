@@ -192,7 +192,7 @@ int main(int argc, char** argv) {
             vectorReport(prog, std::cout);
             return 0;
         }
-        std::string ssa = genQBE(prog, !noOpt);
+        std::string ssa = genQBE(prog, !noOpt, target);
         if (emitSsa) {
             std::cout << ssa;
             return 0;

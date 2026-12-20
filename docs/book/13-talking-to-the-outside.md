@@ -130,6 +130,19 @@ code. And it's the doorway to the long-term dream — a compiler reads
 source files and writes object files, and as of this chapter, a Simple
 program can do both.
 
+## Clocks and sleeping
+
+For timing and backoff without `unsafe`, Simple provides a monotonic clock
+(it never jumps backward when the wall clock changes) and a millisecond
+sleep:
+
+```simp
+let t0 = now_ms();       // monotonic milliseconds (now_ns() for nanoseconds)
+sleep_ms(20);            // resumes if interrupted by a signal; n < 0 stops the program
+let elapsed = now_ms() - t0;
+print(elapsed >= 20);
+```
+
 ---
 
 **Next:** [Maps →](14-maps.md)

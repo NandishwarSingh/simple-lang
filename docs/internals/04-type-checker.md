@@ -151,3 +151,10 @@ checking arguments (same error style as `&` and `null`), accepts any
 pointer via `assignable(*u8, pt)` inside `unsafe`, requires an integer
 length for `str_from`, and assigns result type `str`.
 
+## Monotonic clock and sleep built-ins (`now_ns`, `now_ms`, `sleep_ms`)
+
+Registered in the built-in redefine/spawn guards and checked in `checkExpr`.
+All three are safe (no `requireUnsafe`). `now_ns` and `now_ms` take no
+arguments and return `int`; `sleep_ms` takes one `int` (coercing literals
+via `coerce`, rejecting sized/unsigned ints to match `str_from`) and
+returns `void`.

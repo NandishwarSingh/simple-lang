@@ -105,7 +105,8 @@ private:
                 f.name == "arg" || f.name == "input" || f.name == "read_all" ||
                 f.name == "read_file" || f.name == "write_file" || f.name == "exit" ||
                 f.name == "has" || f.name == "del" ||
-                f.name == "str_from" || f.name == "cstr")
+                f.name == "str_from" || f.name == "cstr" ||
+                f.name == "now_ns" || f.name == "now_ms" || f.name == "sleep_ms")
                 err(f.line, "'" + f.name + "' is a built-in function and cannot be redefined");
             for (Function* g : fns_[f.name]) {
                 if (g->fileId == f.fileId)
@@ -545,7 +546,8 @@ private:
                 call.str == "read_file" || call.str == "write_file" ||
                 call.str == "exit" || call.str == "push" || call.str == "pop" ||
                 call.str == "substr" || call.str == "has" || call.str == "del" ||
-                call.str == "str_from" || call.str == "cstr")
+                call.str == "str_from" || call.str == "cstr" ||
+                call.str == "now_ns" || call.str == "now_ms" || call.str == "sleep_ms")
                 err(s.line, "cannot spawn built-in functions");
             checkExpr(call);
             Function* f = byLink_.at(call.str);
@@ -985,6 +987,24 @@ private:
                         err(e.args[k]->line, "substr bounds must be ints, got " + tn(it));
                 }
                 e.type = {TypeKind::Str};
+                break;
+            }
+            if (e.qual.empty() && (e.str == "now_ns" || e.str == "now_ms")) {
+                if (!e.args.empty())
+                    err(e.line, e.str + " takes no arguments");
+                e.type = intType();
+                break;
+            }
+            if (e.qual.empty() && e.str == "sleep_ms") {
+                if (e.args.size() != 1)
+                    err(e.line, "sleep_ms takes one duration in milliseconds: sleep_ms(20)");
+                Type nt = checkExpr(*e.args[0]);
+                coerce(*e.args[0], intType());
+                nt = e.args[0]->type;
+                if (!isInt(nt) || nt.bits != 64 || nt.uns)
+                    err(e.args[0]->line, "sleep_ms takes an int, got " + tn(nt) +
+                                             " (convert with int(n))");
+                e.type = {TypeKind::Void};
                 break;
             }
             if (e.qual.empty() && e.str == "str_from") {

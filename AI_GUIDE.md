@@ -280,6 +280,8 @@ read_all()             // str: the rest of stdin
 read_file(path)        // (str, error)
 write_file(path, data) // error
 exit(code)             // terminate with an exit code
+now_ns() / now_ms()    // int: monotonic clock (ns / ms)
+sleep_ms(n)            // sleep n ms (n < 0 stops the program)
 ```
 
 ### Modules

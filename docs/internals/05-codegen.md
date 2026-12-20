@@ -89,6 +89,13 @@ Binary ops map 1:1 to QBE instructions. Two interesting cases:
   `$simple_str_empty + 16` when `n == 0`. `$simple_cstr` traps on `null`
   and copies `$strlen(p)` bytes. Both push the returned `str` into
   `stmtTemps_` as an owned temporary.
+- **`now_ns` / `now_ms` / `sleep_ms`** — gated by `needClock_`. `genQBE`
+  receives `target` from `src/main.cpp` and sets `isApple_` (`target`
+  contains `"apple"`, or `#ifdef __APPLE__` when empty) to pick
+  `CLOCK_MONOTONIC` (`6` macOS / `1` Linux) and errno getter (`$__error` /
+  `$__errno_location`). `$simple_sleep_ms` traps via `printf` + `exit(1)` +
+  `hlt` on `n < 0`, returns on `n == 0`, and loops `nanosleep` copying
+  `rem` back into `req` while `errno == EINTR (4)`.
 - **`print`** — dispatches on the argument's sema-assigned type:
   `int` → `printf($fmt_int, ...)`, `str` → `puts`, `bool` → a tiny branch
   that `puts` either `$str_true` or `$str_false`.

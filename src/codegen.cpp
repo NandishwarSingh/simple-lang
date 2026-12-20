@@ -165,8 +165,17 @@ struct LoopCtx {
 
 class Codegen {
 public:
-    std::string run(Program& p, bool optimize) {
+    std::string run(Program& p, bool optimize, const std::string& target = "") {
         optimize_ = optimize;
+        if (!target.empty()) {
+            isApple_ = (target.find("apple") != std::string::npos);
+        } else {
+#ifdef __APPLE__
+            isApple_ = true;
+#else
+            isApple_ = false;
+#endif
+        }
         for (auto& d : p.structs) structs_[d.name] = &d;
         for (auto& f : p.funcs) fns_[f.linkName] = &f; // unique per program (v0.9)
         // extern declarations have no body: they are just names to call
@@ -729,6 +738,68 @@ public:
                    "\tstoreb 0, %nul\n"
                    "\tret %dst\n}\n";
         }
+        if (needClock_) {
+            // Monotonic clock & EINTR-resuming sleep built-ins.
+            // CLOCK_MONOTONIC is 6 on macOS/Darwin and 1 on Linux.
+            int clkMono = isApple_ ? 6 : 1;
+            const char* errnoFn = isApple_ ? "$__error" : "$__errno_location";
+            mod << "data $sleep_neg_msg = { b \"runtime error: sleep_ms duration is negative (%lld)\", b 10, b 0 }\n"
+                   "function l $simple_now_ns() {\n@start\n"
+                   "\t%ts =l alloc8 16\n"
+                   "\tcall $clock_gettime(w " << clkMono << ", l %ts)\n"
+                   "\t%sec =l loadl %ts\n"
+                   "\t%nsp =l add %ts, 8\n"
+                   "\t%nsec =l loadl %nsp\n"
+                   "\t%s1 =l mul %sec, 1000000000\n"
+                   "\t%res =l add %s1, %nsec\n"
+                   "\tret %res\n}\n"
+                   "function l $simple_now_ms() {\n@start\n"
+                   "\t%ts =l alloc8 16\n"
+                   "\tcall $clock_gettime(w " << clkMono << ", l %ts)\n"
+                   "\t%sec =l loadl %ts\n"
+                   "\t%nsp =l add %ts, 8\n"
+                   "\t%nsec =l loadl %nsp\n"
+                   "\t%s1 =l mul %sec, 1000\n"
+                   "\t%m1 =l div %nsec, 1000000\n"
+                   "\t%res =l add %s1, %m1\n"
+                   "\tret %res\n}\n"
+                   "function $simple_sleep_ms(l %ms) {\n@start\n"
+                   "\t%neg =w csltl %ms, 0\n"
+                   "\tjnz %neg, @neg, @ok\n"
+                   "@neg\n"
+                   "\tcall $printf(l $sleep_neg_msg, ..., l %ms)\n"
+                   "\tcall $exit(w 1)\n"
+                   "\thlt\n"
+                   "@ok\n"
+                   "\t%z =w ceql %ms, 0\n"
+                   "\tjnz %z, @done, @run\n"
+                   "@run\n"
+                   "\t%req =l alloc8 16\n"
+                   "\t%rem =l alloc8 16\n"
+                   "\t%sec =l div %ms, 1000\n"
+                   "\t%mrem =l rem %ms, 1000\n"
+                   "\t%nsec =l mul %mrem, 1000000\n"
+                   "\tstorel %sec, %req\n"
+                   "\t%rqn =l add %req, 8\n"
+                   "\tstorel %nsec, %rqn\n"
+                   "@loop\n"
+                   "\t%r =w call $nanosleep(l %req, l %rem)\n"
+                   "\tjnz %r, @chk, @done\n"
+                   "@chk\n"
+                   "\t%ep =l call " << errnoFn << "()\n"
+                   "\t%err =w loadsw %ep\n"
+                   "\t%intr =w ceqw %err, 4\n"
+                   "\tjnz %intr, @resume, @done\n"
+                   "@resume\n"
+                   "\t%rs =l loadl %rem\n"
+                   "\t%rmn =l add %rem, 8\n"
+                   "\t%rn =l loadl %rmn\n"
+                   "\tstorel %rs, %req\n"
+                   "\tstorel %rn, %rqn\n"
+                   "\tjmp @loop\n"
+                   "@done\n"
+                   "\tret\n}\n";
+        }
         if (needList_) mod << listRuntime();
         if (needMap_) mod << mapRuntime();
         return mod.str();
@@ -749,6 +820,8 @@ private:
     bool needList_ = false;
     bool needSubstr_ = false, needIntToStr_ = false, needStrToInt_ = false;
     bool needCBytes_ = false;
+    bool needClock_ = false;
+    bool isApple_ = false;
 
     // the module under construction
     std::vector<MFunc> mfuncs_;
@@ -4215,6 +4288,24 @@ private:
             pushTemp(t, Type{TypeKind::Str});
             return t;
         }
+        if (e.str == "now_ns") {
+            needClock_ = true;
+            std::string t = newTmp();
+            emit(t + " =l call $simple_now_ns()");
+            return t;
+        }
+        if (e.str == "now_ms") {
+            needClock_ = true;
+            std::string t = newTmp();
+            emit(t + " =l call $simple_now_ms()");
+            return t;
+        }
+        if (e.str == "sleep_ms") {
+            needClock_ = true;
+            std::string n = genExpr(*e.args[0]);
+            emit("call $simple_sleep_ms(l " + n + ")");
+            return "";
+        }
         if (e.str == "str_from") {
             needCBytes_ = true;
             std::string p = genExpr(*e.args[0]);
@@ -4906,6 +4997,6 @@ private:
 
 } // namespace
 
-std::string genQBE(Program& prog, bool optimize) {
-    return Codegen().run(prog, optimize);
+std::string genQBE(Program& prog, bool optimize, const std::string& target) {
+    return Codegen().run(prog, optimize, target);
 }

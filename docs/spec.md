@@ -318,6 +318,11 @@ user code, so `lib/json.simp` has no `unsafe` at all. See `lib/README.md`.
 - `str_from(p, n)` / `cstr(p)` — copy raw C bytes (`*u8`) into a new `str`
   (allowed inside `unsafe` only; see *Raw pointers, `null`, and the
   interop rule* above).
+- `now_ns()` / `now_ms()` / `sleep_ms(n)` — monotonic clock (`clock_gettime`
+  with target-aware `CLOCK_MONOTONIC`: 6 on macOS, 1 on Linux) returning `int`
+  nanoseconds or milliseconds, and `nanosleep` in an `EINTR`-resuming loop
+  (`n` must be `int`; `n < 0` stops the program, `n == 0` returns
+  immediately). Safe — no `unsafe` required.
 
 ---
 
