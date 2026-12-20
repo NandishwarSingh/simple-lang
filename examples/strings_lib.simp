@@ -1,0 +1,81 @@
+// strings_lib.simp — tests and edge cases for lib/strings.simp.
+// (Named strings_lib.simp to keep the existing examples/strings.simp test intact.)
+
+import "../lib/strings.simp";
+
+fn main() {
+    // str_find / str_find_from / str_contains
+    print(str_find("hello world", "world"));        // 6
+    print(str_find("hello world", "xyz"));          // -1
+    print(str_find("hello", ""));                   // 0
+    print(str_find("", ""));                        // 0
+    print(str_find("", "a"));                       // -1
+    print(str_find_from("aaa", "aa", 0));           // 0
+    print(str_find_from("aaa", "aa", 1));           // 1 (overlapping match)
+    print(str_find_from("aaa", "aa", 2));           // -1
+    print(str_find_from("abc", "b", -5));           // 1 (clamped)
+    print(str_find_from("abc", "", 3));             // 3
+    print(str_find_from("abc", "", 4));             // -1
+    print(str_contains("ababa", "bab"));            // true
+    print(str_contains("ababa", "baa"));            // false
+
+    // str_starts_with / str_ends_with
+    print(str_starts_with("simple-lang", "simple")); // true
+    print(str_starts_with("simple-lang", ""));       // true
+    print(str_starts_with("hi", "high"));            // false
+    print(str_ends_with("simple-lang", "lang"));     // true
+    print(str_ends_with("simple-lang", ""));         // true
+    print(str_ends_with("hi", "shi"));               // false
+
+    // str_split (empty sep error, adjacent seps, sep at ends, empty input, multi-byte)
+    let (_, se) = str_split("abc", "");
+    print(se != ok);                                 // true
+
+    let (p1, e1) = str_split(",a,,b,", ",");
+    print(e1 == ok && len(p1) == 5);                 // true
+    print(str_join(p1, "|"));                        // |a||b|
+
+    let (p2, e2) = str_split("", ",");
+    print(e2 == ok && len(p2) == 1 && p2[0] == "");  // true
+
+    let (p3, e3) = str_split("::x::::y::", "::");
+    print(e3 == ok && len(p3) == 5);                 // true
+    print(str_join(p3, "/"));                        // /x//y/
+
+    let (p4, e4) = str_split("aaa", "aa");
+    print(e4 == ok && len(p4) == 2 && p4[0] == "" && p4[1] == "a"); // true
+
+    let empty_list = list str;
+    print(str_join(empty_list, ",") == "");          // true
+    print(str_join(p1, "") == "ab");                 // true
+
+    // str_trim*
+    print("[" + str_trim(" \t\r\n hi \n\t ") + "]"); // [hi]
+    print("[" + str_trim_left(" \t hi ") + "]");     // [hi ]
+    print("[" + str_trim_right(" \t hi ") + "]");    // [ 	 hi] -> check len & content
+    print(str_trim("   \t\n  ") == "");              // true
+    print(str_trim("") == "");                       // true
+    print(str_trim("plain") == "plain");             // true
+
+    // str_replace (all, overlapping, deletion, empty old, no match)
+    print(str_replace("aaa", "aa", "b"));            // ba
+    print(str_replace("aaaa", "aa", "b"));           // bb
+    print(str_replace("a-b-c-", "-", ""));           // abc
+    print(str_replace("abc", "", "x"));              // abc
+    print(str_replace("abc", "z", "y"));             // abc
+    print(str_replace("one two one", "one", "1111")); // 1111 two 1111
+
+    // str_to_lower / str_to_upper (ASCII only)
+    print(str_to_lower("Hello, WORLD! 123"));        // hello, world! 123
+    print(str_to_upper("Hello, world! 123"));        // HELLO, WORLD! 123
+    print(str_to_lower("already lower") == "already lower"); // true
+    print(str_to_upper("ALREADY UPPER") == "ALREADY UPPER"); // true
+
+    // str_repeat (0, negative, empty, 1, many)
+    print(str_repeat("ab", 0) == "");                // true
+    print(str_repeat("ab", -3) == "");               // true
+    print(str_repeat("", 5) == "");                  // true
+    print(str_repeat("x", 1));                       // x
+    print(str_repeat("ab", 5));                      // ababababab
+    print(len(str_repeat("xy", 500)));               // 1000
+}

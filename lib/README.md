@@ -52,3 +52,22 @@ and `cstr`).
 - `fd_write(fd, data) -> error`, `fd_read(fd, max) -> (str, error)` (`""` at
   EOF), `fd_close(fd) -> error`, `proc_wait(pid) -> (int, error)`, and
   `proc_kill(pid, signal) -> error`.
+
+## strings.simp
+
+Common string helpers in plain safe Simple, no `unsafe`, no `extern`.
+
+- Search: `str_find(s, sub) -> int` (`-1` if absent),
+  `str_find_from(s, sub, start) -> int`, `str_contains(s, sub) -> bool`,
+  `str_starts_with(s, prefix) -> bool`, `str_ends_with(s, suffix) -> bool`.
+  Uses KMP for multi-byte patterns (O(n + m) worst case) and a direct byte
+  loop for 1-byte patterns.
+- Split / join: `str_split(s, sep) -> (list str, error)` (empty `sep` is an
+  error value; adjacent or edge separators produce `""`),
+  `str_join(parts, sep) -> str` (balanced pairwise chunk merge).
+- Transform: `str_trim(s)`, `str_trim_left(s)`, `str_trim_right(s)` (ASCII
+  whitespace), `str_replace(s, old, new)` (all non-overlapping occurrences;
+  empty `old` returns `s`), `str_to_lower(s)` and `str_to_upper(s)` (ASCII
+  only), `str_repeat(s, n)` (binary squaring; `n <= 0` returns `""`).
+
+See `examples/strings_lib.simp`.

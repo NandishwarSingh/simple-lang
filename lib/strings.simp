@@ -1,0 +1,327 @@
+// strings.simp: string utilities in pure safe Simple.
+//
+// Design:
+// - Pure safe Simple: zero `unsafe`, zero `extern`, zero external dependencies.
+// - Balanced pairwise chunk merge (`str_join_chunks`, same pattern as
+//   `lib/json.simp`) avoids O(n^2) concatenation when building output strings.
+// - Substring search (`str_find_from`, `str_split`, `str_replace`) uses
+//   Knuth-Morris-Pratt (KMP) for guaranteed O(n + m) worst-case time on
+//   multi-byte patterns, and a direct byte loop for 1-byte patterns.
+// - `str_repeat` uses binary squaring (O(log n) concatenations).
+// - `str_trim*` and `str_to_lower`/`str_to_upper` operate on ASCII bytes only
+//   and return the input unchanged (zero allocation) when nothing needs changing.
+// - `str_split` returns `(list str, error)` so an empty separator is reported
+//   as an error value rather than crashing or looping forever.
+
+fn str_is_ascii_ws(c: int) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 11 || c == 12 || c == 13;
+}
+
+// Balanced pairwise merge of string chunks: avoids O(n^2) repeated concat.
+fn str_join_chunks(chunks_in: list str) -> str {
+    let mut cur = chunks_in;
+    if (len(cur) == 0) { return ""; }
+    while (len(cur) > 1) {
+        let mut nxt = list str;
+        let mut i = 0;
+        let m = len(cur);
+        while (i < m) {
+            if (i + 1 < m) {
+                push(nxt, cur[i] + cur[i + 1]);
+            } else {
+                push(nxt, cur[i]);
+            }
+            i = i + 2;
+        }
+        cur = nxt;
+    }
+    return cur[0];
+}
+
+// Build KMP longest-proper-prefix-suffix (LPS) table for `pat`.
+fn str_kmp_lps(pat: str) -> list int {
+    let m = len(pat);
+    let mut lps = list int;
+    for (k in 0..m) {
+        push(lps, 0);
+    }
+    let mut length = 0;
+    let mut i = 1;
+    while (i < m) {
+        if (pat[i] == pat[length]) {
+            length = length + 1;
+            lps[i] = length;
+            i = i + 1;
+        } else if (length > 0) {
+            length = lps[length - 1];
+        } else {
+            lps[i] = 0;
+            i = i + 1;
+        }
+    }
+    return lps;
+}
+
+// KMP search using a precomputed LPS table. Returns index >= start or -1.
+fn str_kmp_find(s: str, pat: str, lps: list int, start: int) -> int {
+    let n = len(s);
+    let m = len(pat);
+    let mut i = start;
+    let mut j = 0;
+    while (i < n) {
+        if (s[i] == pat[j]) {
+            i = i + 1;
+            j = j + 1;
+            if (j == m) {
+                return i - m;
+            }
+        } else if (j > 0) {
+            j = lps[j - 1];
+        } else {
+            i = i + 1;
+        }
+    }
+    return -1;
+}
+
+// Find the first occurrence of `sub` in `s` starting at byte offset `start`.
+// Clamps negative `start` to 0. Returns `start` for empty `sub` (if
+// start <= len(s)), or -1 if absent or start > len(s).
+fn str_find_from(s: str, sub: str, start: int) -> int {
+    let n = len(s);
+    let m = len(sub);
+    let mut pos = start;
+    if (pos < 0) { pos = 0; }
+    if (pos > n) { return -1; }
+    if (m == 0) { return pos; }
+    if (pos + m > n) { return -1; }
+    if (m == 1) {
+        let needle = sub[0];
+        let mut i = pos;
+        while (i < n) {
+            if (s[i] == needle) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+    let lps = str_kmp_lps(sub);
+    return str_kmp_find(s, sub, lps, pos);
+}
+
+fn str_find(s: str, sub: str) -> int {
+    return str_find_from(s, sub, 0);
+}
+
+fn str_contains(s: str, sub: str) -> bool {
+    return str_find_from(s, sub, 0) >= 0;
+}
+
+fn str_starts_with(s: str, prefix: str) -> bool {
+    let m = len(prefix);
+    if (m > len(s)) { return false; }
+    for (i in 0..m) {
+        if (s[i] != prefix[i]) { return false; }
+    }
+    return true;
+}
+
+fn str_ends_with(s: str, suffix: str) -> bool {
+    let n = len(s);
+    let m = len(suffix);
+    if (m > n) { return false; }
+    let off = n - m;
+    for (i in 0..m) {
+        if (s[off + i] != suffix[i]) { return false; }
+    }
+    return true;
+}
+
+// Split `s` on every non-overlapping occurrence of `sep`.
+// Empty `sep` returns an error value. Adjacent or edge separators yield "".
+fn str_split(s: str, sep: str) -> (list str, error) {
+    let mut parts = list str;
+    let m = len(sep);
+    if (m == 0) {
+        return parts, fail("str_split: separator is empty");
+    }
+    let n = len(s);
+    let mut pos = 0;
+    if (m == 1) {
+        let needle = sep[0];
+        let mut i = 0;
+        while (i < n) {
+            if (s[i] == needle) {
+                push(parts, substr(s, pos, i));
+                pos = i + 1;
+            }
+            i = i + 1;
+        }
+        push(parts, substr(s, pos, n));
+        return parts, ok;
+    }
+    let lps = str_kmp_lps(sep);
+    while (pos <= n) {
+        if (pos + m > n) { break; }
+        let idx = str_kmp_find(s, sep, lps, pos);
+        if (idx < 0) { break; }
+        push(parts, substr(s, pos, idx));
+        pos = idx + m;
+    }
+    push(parts, substr(s, pos, n));
+    return parts, ok;
+}
+
+fn str_join(parts: list str, sep: str) -> str {
+    let count = len(parts);
+    if (count == 0) { return ""; }
+    if (count == 1) { return parts[0]; }
+    if (len(sep) == 0) {
+        return str_join_chunks(parts);
+    }
+    let mut chunks = list str;
+    push(chunks, parts[0]);
+    for (i in 1..count) {
+        push(chunks, sep);
+        push(chunks, parts[i]);
+    }
+    return str_join_chunks(chunks);
+}
+
+fn str_trim_left(s: str) -> str {
+    let n = len(s);
+    let mut i = 0;
+    while (i < n && str_is_ascii_ws(s[i])) {
+        i = i + 1;
+    }
+    if (i == 0) { return s; }
+    if (i == n) { return ""; }
+    return substr(s, i, n);
+}
+
+fn str_trim_right(s: str) -> str {
+    let n = len(s);
+    let mut j = n;
+    while (j > 0 && str_is_ascii_ws(s[j - 1])) {
+        j = j - 1;
+    }
+    if (j == n) { return s; }
+    if (j == 0) { return ""; }
+    return substr(s, 0, j);
+}
+
+fn str_trim(s: str) -> str {
+    let n = len(s);
+    let mut i = 0;
+    while (i < n && str_is_ascii_ws(s[i])) {
+        i = i + 1;
+    }
+    if (i == n) { return ""; }
+    let mut j = n;
+    while (j > i && str_is_ascii_ws(s[j - 1])) {
+        j = j - 1;
+    }
+    if (i == 0 && j == n) { return s; }
+    return substr(s, i, j);
+}
+
+// Replace all non-overlapping occurrences of `old` in `s` with `new_s`.
+// If `old` is empty, returns `s` unchanged.
+fn str_replace(s: str, old: str, new_s: str) -> str {
+    let n = len(s);
+    let m = len(old);
+    if (m == 0 || n == 0 || m > n) { return s; }
+    let mut chunks = list str;
+    let mut pos = 0;
+    let mut changed = false;
+    if (m == 1) {
+        let needle = old[0];
+        let mut i = 0;
+        while (i < n) {
+            if (s[i] == needle) {
+                changed = true;
+                if (i > pos) { push(chunks, substr(s, pos, i)); }
+                if (len(new_s) > 0) { push(chunks, new_s); }
+                pos = i + 1;
+            }
+            i = i + 1;
+        }
+        if (!changed) { return s; }
+        if (pos < n) { push(chunks, substr(s, pos, n)); }
+        return str_join_chunks(chunks);
+    }
+    let lps = str_kmp_lps(old);
+    while (pos <= n - m) {
+        let idx = str_kmp_find(s, old, lps, pos);
+        if (idx < 0) { break; }
+        changed = true;
+        if (idx > pos) { push(chunks, substr(s, pos, idx)); }
+        if (len(new_s) > 0) { push(chunks, new_s); }
+        pos = idx + m;
+    }
+    if (!changed) { return s; }
+    if (pos < n) { push(chunks, substr(s, pos, n)); }
+    return str_join_chunks(chunks);
+}
+
+// Convert ASCII uppercase letters ('A'..'Z') to lowercase ('a'..'z').
+fn str_to_lower(s: str) -> str {
+    let lower_alpha = "abcdefghijklmnopqrstuvwxyz";
+    let n = len(s);
+    let mut chunks = list str;
+    let mut run_start = 0;
+    let mut changed = false;
+    for (i in 0..n) {
+        let c = s[i];
+        if (c >= 'A' && c <= 'Z') {
+            changed = true;
+            if (i > run_start) { push(chunks, substr(s, run_start, i)); }
+            let off = c - 'A';
+            push(chunks, substr(lower_alpha, off, off + 1));
+            run_start = i + 1;
+        }
+    }
+    if (!changed) { return s; }
+    if (run_start < n) { push(chunks, substr(s, run_start, n)); }
+    return str_join_chunks(chunks);
+}
+
+// Convert ASCII lowercase letters ('a'..'z') to uppercase ('A'..'Z').
+fn str_to_upper(s: str) -> str {
+    let upper_alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let n = len(s);
+    let mut chunks = list str;
+    let mut run_start = 0;
+    let mut changed = false;
+    for (i in 0..n) {
+        let c = s[i];
+        if (c >= 'a' && c <= 'z') {
+            changed = true;
+            if (i > run_start) { push(chunks, substr(s, run_start, i)); }
+            let off = c - 'a';
+            push(chunks, substr(upper_alpha, off, off + 1));
+            run_start = i + 1;
+        }
+    }
+    if (!changed) { return s; }
+    if (run_start < n) { push(chunks, substr(s, run_start, n)); }
+    return str_join_chunks(chunks);
+}
+
+// Repeat `s` `n` times using binary squaring. Returns "" for n <= 0.
+fn str_repeat(s: str, n: int) -> str {
+    if (n <= 0 || len(s) == 0) { return ""; }
+    if (n == 1) { return s; }
+    let mut out = "";
+    let mut cur = s;
+    let mut k = n;
+    while (k > 0) {
+        if (k % 2 == 1) {
+            out = out + cur;
+        }
+        k = k / 2;
+        if (k > 0) {
+            cur = cur + cur;
+        }
+    }
+    return out;
+}

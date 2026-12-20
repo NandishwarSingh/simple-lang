@@ -1,0 +1,50 @@
+6
+-1
+0
+0
+-1
+0
+1
+-1
+1
+3
+-1
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+|a||b|
+true
+true
+/x//y/
+true
+true
+true
+[hi]
+[hi ]
+[ 	 hi]
+true
+true
+true
+ba
+bb
+abc
+abc
+abc
+1111 two 1111
+hello, world! 123
+HELLO, WORLD! 123
+true
+true
+true
+true
+true
+x
+ababababab
+1000
