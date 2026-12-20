@@ -104,7 +104,8 @@ private:
                 f.name == "substr" || f.name == "fail" || f.name == "argc" ||
                 f.name == "arg" || f.name == "input" || f.name == "read_all" ||
                 f.name == "read_file" || f.name == "write_file" || f.name == "exit" ||
-                f.name == "has" || f.name == "del")
+                f.name == "has" || f.name == "del" ||
+                f.name == "str_from" || f.name == "cstr")
                 err(f.line, "'" + f.name + "' is a built-in function and cannot be redefined");
             for (Function* g : fns_[f.name]) {
                 if (g->fileId == f.fileId)
@@ -543,7 +544,8 @@ private:
                 call.str == "arg" || call.str == "input" || call.str == "read_all" ||
                 call.str == "read_file" || call.str == "write_file" ||
                 call.str == "exit" || call.str == "push" || call.str == "pop" ||
-                call.str == "substr" || call.str == "has" || call.str == "del")
+                call.str == "substr" || call.str == "has" || call.str == "del" ||
+                call.str == "str_from" || call.str == "cstr")
                 err(s.line, "cannot spawn built-in functions");
             checkExpr(call);
             Function* f = byLink_.at(call.str);
@@ -982,6 +984,36 @@ private:
                     if (!isInt(it))
                         err(e.args[k]->line, "substr bounds must be ints, got " + tn(it));
                 }
+                e.type = {TypeKind::Str};
+                break;
+            }
+            if (e.qual.empty() && e.str == "str_from") {
+                requireUnsafe(e.line, "str_from");
+                if (e.args.size() != 2)
+                    err(e.line, "str_from takes a pointer and a length: str_from(p, n)");
+                Type pt = checkExpr(*e.args[0]);
+                Type u8p; u8p.kind = TypeKind::Ptr;
+                u8p.elem = std::make_shared<Type>(intType(8, true));
+                if (!assignable(u8p, pt))
+                    err(e.args[0]->line, "str_from's first argument must be *u8, got " + tn(pt));
+                Type nt = checkExpr(*e.args[1]);
+                coerce(*e.args[1], intType());
+                nt = e.args[1]->type;
+                if (!isInt(nt) || nt.bits != 64 || nt.uns)
+                    err(e.args[1]->line, "str_from's length must be an int, got " + tn(nt) +
+                                             " (convert with int(n))");
+                e.type = {TypeKind::Str};
+                break;
+            }
+            if (e.qual.empty() && e.str == "cstr") {
+                requireUnsafe(e.line, "cstr");
+                if (e.args.size() != 1)
+                    err(e.line, "cstr takes a pointer: cstr(p)");
+                Type pt = checkExpr(*e.args[0]);
+                Type u8p; u8p.kind = TypeKind::Ptr;
+                u8p.elem = std::make_shared<Type>(intType(8, true));
+                if (!assignable(u8p, pt))
+                    err(e.args[0]->line, "cstr's argument must be *u8, got " + tn(pt));
                 e.type = {TypeKind::Str};
                 break;
             }

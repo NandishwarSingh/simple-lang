@@ -174,6 +174,12 @@ Inside `unsafe` only:
   lists, maps, structs, channels and errors are refused, since their
   layout or reference count means nothing to C. A variable of the same
   name wins over the function. `&main` is refused.
+- `str_from(p, n)` and `cstr(p)` — copy raw C bytes into a new `str`.
+  `str_from(p: *u8, n: int) -> str` copies exactly `n` bytes (may contain
+  NUL; `n < 0` or `p == null` with `n > 0` stops the program, `n == 0`
+  returns `""`). `cstr(p: *u8) -> str` copies up to the first NUL byte
+  (`p == null` stops the program). Both follow the pointer rule above
+  inside `unsafe` and return an owned ARC-managed `str`.
 
 **The guardrail (principle, not a feature):**
 
@@ -309,6 +315,9 @@ user code, so `lib/json.simp` has no `unsafe` at all. See `lib/README.md`.
   `write_file(p, d)` / `exit(n)` — the IO surface (v0.85).
 - `has(m, k)` / `del(m, k)` — map membership and removal (v0.9);
   `len` and `m[k]` indexing extend to maps.
+- `str_from(p, n)` / `cstr(p)` — copy raw C bytes (`*u8`) into a new `str`
+  (allowed inside `unsafe` only; see *Raw pointers, `null`, and the
+  interop rule* above).
 
 ---
 

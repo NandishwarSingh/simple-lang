@@ -534,11 +534,14 @@ public:
                    "\tstorel %c1, %h\n"
                    "\tjmp @done\n@done\n\tret\n}\n";
         }
+        if (needErr_ || needCBytes_) {
+            // Shared immortal empty string (rc = -1, len = 0, NUL byte).
+            mod << "data $simple_str_empty = { l -1, l 0, b 0 }\n";
+        }
         if (needErr_) {
             // an `error` is a nullable string (null == ok). These wrappers add
             // the null guard so ok values are safe to retain/release/read.
-            mod << "data $simple_str_empty = { l -1, l 0, b 0 }\n"
-                   "function $simple_err_retain(l %e) {\n@start\n"
+            mod << "function $simple_err_retain(l %e) {\n@start\n"
                    "\tjnz %e, @do, @skip\n@do\n"
                    "\tcall $simple_retain(l %e)\n\tret\n@skip\n\tret\n}\n"
                    "function $simple_err_release(l %e) {\n@start\n"
@@ -670,6 +673,62 @@ public:
                    "\tcall $exit(w 1)\n"
                    "\thlt\n}\n";
         }
+        if (needCBytes_) {
+            // Unsafe C-bytes -> Simple str helpers.
+            // str_from(p, n): copy n bytes from p (n < 0 traps, n == 0 -> "", p == null && n > 0 traps).
+            // cstr(p): copy up to first NUL byte (p == null traps).
+            mod << "data $cbytes_neg_msg = { b \"runtime error: str_from length is negative (%lld)\", b 10, b 0 }\n"
+                   "data $cbytes_null_from_msg = { b \"runtime error: str_from called with null pointer\", b 10, b 0 }\n"
+                   "data $cbytes_null_cstr_msg = { b \"runtime error: cstr called with null pointer\", b 10, b 0 }\n"
+                   "function l $simple_str_from(l %p, l %n) {\n@start\n"
+                   "\t%neg =w csltl %n, 0\n"
+                   "\tjnz %neg, @neg, @chkz\n"
+                   "@neg\n"
+                   "\tcall $printf(l $cbytes_neg_msg, ..., l %n)\n"
+                   "\tcall $exit(w 1)\n"
+                   "\thlt\n"
+                   "@chkz\n"
+                   "\t%z =w ceql %n, 0\n"
+                   "\tjnz %z, @empty, @chkp\n"
+                   "@empty\n"
+                   "\t%e =l add $simple_str_empty, 16\n"
+                   "\tret %e\n"
+                   "@chkp\n"
+                   "\tjnz %p, @copy, @nullp\n"
+                   "@nullp\n"
+                   "\tcall $printf(l $cbytes_null_from_msg)\n"
+                   "\tcall $exit(w 1)\n"
+                   "\thlt\n"
+                   "@copy\n"
+                   "\t%sz =l add %n, 17\n"
+                   "\t%h =l call $malloc(l %sz)\n"
+                   "\tstorel 1, %h\n"
+                   "\t%hl =l add %h, 8\n"
+                   "\tstorel %n, %hl\n"
+                   "\t%dst =l add %h, 16\n"
+                   "\tcall $memcpy(l %dst, l %p, l %n)\n"
+                   "\t%nul =l add %dst, %n\n"
+                   "\tstoreb 0, %nul\n"
+                   "\tret %dst\n}\n"
+                   "function l $simple_cstr(l %p) {\n@start\n"
+                   "\tjnz %p, @ok, @nullp\n"
+                   "@nullp\n"
+                   "\tcall $printf(l $cbytes_null_cstr_msg)\n"
+                   "\tcall $exit(w 1)\n"
+                   "\thlt\n"
+                   "@ok\n"
+                   "\t%n =l call $strlen(l %p)\n"
+                   "\t%sz =l add %n, 17\n"
+                   "\t%h =l call $malloc(l %sz)\n"
+                   "\tstorel 1, %h\n"
+                   "\t%hl =l add %h, 8\n"
+                   "\tstorel %n, %hl\n"
+                   "\t%dst =l add %h, 16\n"
+                   "\tcall $memcpy(l %dst, l %p, l %n)\n"
+                   "\t%nul =l add %dst, %n\n"
+                   "\tstoreb 0, %nul\n"
+                   "\tret %dst\n}\n";
+        }
         if (needList_) mod << listRuntime();
         if (needMap_) mod << mapRuntime();
         return mod.str();
@@ -689,6 +748,7 @@ private:
     bool needErr_ = false, needIo_ = false, needMap_ = false;
     bool needList_ = false;
     bool needSubstr_ = false, needIntToStr_ = false, needStrToInt_ = false;
+    bool needCBytes_ = false;
 
     // the module under construction
     std::vector<MFunc> mfuncs_;
@@ -4152,6 +4212,23 @@ private:
             std::string b = genExpr(*e.args[2]);
             std::string t = newTmp();
             emit(t + " =l call $simple_substr(l " + s + ", l " + a + ", l " + b + ")");
+            pushTemp(t, Type{TypeKind::Str});
+            return t;
+        }
+        if (e.str == "str_from") {
+            needCBytes_ = true;
+            std::string p = genExpr(*e.args[0]);
+            std::string n = genExpr(*e.args[1]);
+            std::string t = newTmp();
+            emit(t + " =l call $simple_str_from(l " + p + ", l " + n + ")");
+            pushTemp(t, Type{TypeKind::Str});
+            return t;
+        }
+        if (e.str == "cstr") {
+            needCBytes_ = true;
+            std::string p = genExpr(*e.args[0]);
+            std::string t = newTmp();
+            emit(t + " =l call $simple_cstr(l " + p + ")");
             pushTemp(t, Type{TypeKind::Str});
             return t;
         }

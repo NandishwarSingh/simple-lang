@@ -303,6 +303,7 @@ fn main() {
 ```
 To hand C a callback, `&f` inside `unsafe` gives a function's address; `f` may
 take and return only 32/64-bit ints, floats and pointers (no `str`, `bool`, lists).
+Inside `unsafe`, `str_from(p, n)` copies `n` bytes and `cstr(p)` copies up to NUL from a `*u8` into a `str`.
 `*T` is a raw pointer; `*p` dereferences. Everything dangerous lives in
 `unsafe { }`. Do not use this unless the task specifically needs C interop or
 bare-metal access — safe Simple never needs it.

@@ -1,0 +1,42 @@
+// cbytes.simp: turn C byte pointers into Simple strings inside unsafe.
+extern fn getenv(name: str) -> *u8;
+extern fn setenv(name: str, value: str, overwrite: i32) -> i32;
+extern fn malloc(size: u64) -> *u8;
+extern fn free(p: *u8);
+
+fn main() {
+    let mut env_val = "";
+    let mut from_buf = "";
+    let mut empty_val = "";
+
+    unsafe {
+        // 1. Read a C NUL-terminated string from getenv via cstr.
+        let rc = setenv("SIMPLE_CBYTES_TEST", "hello-simple", i32(1));
+        if (rc != i32(0)) {
+            print("setenv failed");
+            return;
+        }
+        let p = getenv("SIMPLE_CBYTES_TEST");
+        if (p != null) {
+            env_val = cstr(p);
+        }
+
+        // 2. Copy malloc'd bytes (including an embedded NUL) via str_from.
+        let buf = malloc(u64(5));
+        *buf = u8(65);          // 'A'
+        *(buf + 1) = u8(66);    // 'B'
+        *(buf + 2) = u8(0);     // embedded NUL
+        *(buf + 3) = u8(67);    // 'C'
+        *(buf + 4) = u8(68);    // 'D'
+        from_buf = str_from(buf, 5);
+        empty_val = str_from(null, 0);
+        free(buf);
+    }
+
+    print(env_val);
+    print(len(from_buf));
+    print(from_buf[0]);
+    print(from_buf[2]);
+    print(from_buf[4]);
+    print(len(empty_val));
+}

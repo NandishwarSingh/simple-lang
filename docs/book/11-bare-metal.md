@@ -181,6 +181,31 @@ have the complete list of places where the compiler stopped helping. In
 a well-built program that list is short, and every line in it deserves a
 comment explaining why it's correct.
 
+## Turning C bytes into a `str`
+
+C APIs hand back `*u8` pointers — either a length-delimited buffer or a
+NUL-terminated string. Two `unsafe`-only built-ins copy those bytes into an
+ordinary ARC-managed `str` (the C buffer stays yours to `free` or leave
+alone):
+
+```simp
+extern fn getenv(name: str) -> *u8;
+extern fn malloc(size: u64) -> *u8;
+extern fn free(p: *u8);
+
+unsafe {
+    let p = getenv("HOME");
+    if (p != null) {
+        let home = cstr(p);          // copies up to the first NUL; null stops the program
+        print(home);
+    }
+    let buf = malloc(u64(3));
+    *buf = u8(65); *(buf + 1) = u8(0); *(buf + 2) = u8(66);
+    let s = str_from(buf, 3);        // copies 3 bytes including the embedded NUL
+    free(buf);                       // n < 0, or null with n > 0, stops the program; n == 0 gives ""
+}
+```
+
 ## Filling arrays
 
 Writing out a large array is impractical, so:

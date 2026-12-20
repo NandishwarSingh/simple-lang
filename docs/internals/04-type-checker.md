@@ -143,3 +143,11 @@ extern functions pass unchecked, `main` never. The node gets `fnRef =
 true`, `str` = the function's link name and type `*u8`; its `lhs` is left
 unchecked, since it never names a variable.
 
+## C-byte string built-ins (`str_from`, `cstr`)
+
+Both are registered in the built-in redefine/spawn guards and checked in
+`checkExpr` right next to `substr`. Each calls `requireUnsafe` before
+checking arguments (same error style as `&` and `null`), accepts any
+pointer via `assignable(*u8, pt)` inside `unsafe`, requires an integer
+length for `str_from`, and assigns result type `str`.
+

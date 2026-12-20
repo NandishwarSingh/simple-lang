@@ -81,6 +81,14 @@ Binary ops map 1:1 to QBE instructions. Two interesting cases:
   Any `stmtTemps_` produced while evaluating `b` are released inside the
   RHS block before joining `endL`, so a short-circuit skip can never
   release an undefined register.
+- **`str_from` / `cstr`** — gated by `needCBytes_`, emitted as
+  `$simple_str_from(p, n)` and `$simple_cstr(p)` following `read_file`'s
+  string-header layout (`rc = 1`, `len = n`, `n` bytes + trailing NUL).
+  `$simple_str_from` traps via `printf` + `exit(1)` + `hlt` when `n < 0`
+  or `p == null && n > 0` and returns the shared immortal
+  `$simple_str_empty + 16` when `n == 0`. `$simple_cstr` traps on `null`
+  and copies `$strlen(p)` bytes. Both push the returned `str` into
+  `stmtTemps_` as an owned temporary.
 - **`print`** — dispatches on the argument's sema-assigned type:
   `int` → `printf($fmt_int, ...)`, `str` → `puts`, `bool` → a tiny branch
   that `puts` either `$str_true` or `$str_false`.
