@@ -3725,7 +3725,7 @@ private:
                 std::string t = newTmp();
                 long mask = (1LL << tb) - 1;
                 emit(t + " =w and " + v + ", " + std::to_string(mask));
-                if (!to.uns) { // re-extend so the sign is right in a w reg
+                if (!to.uns && tb < 32) { // re-extend so the sign is right in a w reg
                     std::string s = newTmp();
                     emit(s + " =w ext" + std::string("s") + (tb == 8 ? "b" : "h") + " " + t);
                     return s;

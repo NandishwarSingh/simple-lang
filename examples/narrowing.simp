@@ -1,0 +1,14 @@
+// Narrowing an int to a smaller type keeps the low bits and, for signed
+// types, the sign of the result. i32 used to sign-extend from 16 bits, so
+// i32(61060) printed -4476 (a process id above 32767 broke waitpid).
+fn main() {
+    let pid = 61060;
+    print(int(i32(pid)));            // 61060
+    print(int(i32(-5)));             // -5
+    print(int(i32(3000000000)));     // -1294967296, wraps like C
+    print(int(i32(2147483647)));     // 2147483647
+    print(int(i16(70000)));          // 4464
+    print(int(i8(200)));             // -56
+    print(int(u32(-1)));             // 4294967295
+    print(int(u16(70000)));          // 4464
+}
