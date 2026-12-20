@@ -111,7 +111,8 @@ private:
                 f.name == "tcp_connect" || f.name == "tcp_listen" ||
                 f.name == "tcp_accept" || f.name == "tcp_port" ||
                 f.name == "net_send" || f.name == "net_recv" || f.name == "net_close" ||
-                f.name == "append_file" || f.name == "list_dir")
+                f.name == "append_file" || f.name == "list_dir" ||
+                f.name == "chr")
                 err(f.line, "'" + f.name + "' is a built-in function and cannot be redefined");
             for (Function* g : fns_[f.name]) {
                 if (g->fileId == f.fileId)
@@ -418,6 +419,14 @@ private:
                 break;
             }
             Type t = checkExpr(*s.expr);
+            if (s.name == "_") {
+                // `let _ = expr;` evaluates for effect and binds nothing, so
+                // any number of them may appear in one scope.
+                if (t.kind == TypeKind::Multi)
+                    err(s.line, "'" + s.expr->str + "' returns several values "
+                                "— receive them with `let (a, b) = " + s.expr->str + "(...);`");
+                break;
+            }
             if (t.kind == TypeKind::Void)
                 err(s.line, "cannot store the result of a function that returns nothing");
             if (t.kind == TypeKind::Multi)
@@ -566,7 +575,8 @@ private:
                 call.str == "tcp_connect" || call.str == "tcp_listen" ||
                 call.str == "tcp_accept" || call.str == "tcp_port" ||
                 call.str == "net_send" || call.str == "net_recv" || call.str == "net_close" ||
-                call.str == "append_file" || call.str == "list_dir")
+                call.str == "append_file" || call.str == "list_dir" ||
+                call.str == "chr")
                 err(s.line, "cannot spawn built-in functions");
             checkExpr(call);
             Function* f = byLink_.at(call.str);
@@ -636,10 +646,12 @@ private:
         }
         case ExprKind::Cast: {
             Type from = checkExpr(*e.lhs);
-            // str(n): int -> decimal string;  int(s): str -> parsed integer
+            // str(n): int/float/bool -> text;  int(s): str -> parsed integer
             if (e.type.kind == TypeKind::Str) {
-                if (!isInt(from))
-                    err(e.line, "str(x) converts an int to text, got " + tn(from));
+                if (!isInt(from) && from.kind != TypeKind::Bool &&
+                    from.kind != TypeKind::Float)
+                    err(e.line, "str(x) converts an int, float, or bool to text, got " +
+                                    tn(from));
                 break;
             }
             if (from.kind == TypeKind::Str) {
@@ -1005,6 +1017,19 @@ private:
                     if (!isInt(it))
                         err(e.args[k]->line, "substr bounds must be ints, got " + tn(it));
                 }
+                e.type = {TypeKind::Str};
+                break;
+            }
+            // chr(n): a one-byte str holding byte n (n outside 0..255 traps)
+            if (e.qual.empty() && e.str == "chr") {
+                if (e.args.size() != 1)
+                    err(e.line, "chr takes one int byte value: chr(65)");
+                Type nt = checkExpr(*e.args[0]);
+                coerce(*e.args[0], intType());
+                nt = e.args[0]->type;
+                if (!isInt(nt) || nt.bits != 64 || nt.uns)
+                    err(e.args[0]->line, "chr takes an int, got " + tn(nt) +
+                                             " (convert with int(n))");
                 e.type = {TypeKind::Str};
                 break;
             }

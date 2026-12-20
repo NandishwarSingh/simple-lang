@@ -503,6 +503,46 @@ public:
                    "\tcall $memcpy(l %p, l %start, l %cpy)\n"
                    "\tret %p\n}\n";
         }
+        if (needFloatToStr_) {
+            // str(float): format exactly like print() does (%g), then wrap
+            // the bytes in a fresh rc string.
+            mod << "data $f2s_fmt = { b \"%g\", b 0 }\n"
+                   "function l $simple_float_to_str(d %x) {\n@start\n"
+                   "\t%buf =l alloc8 64\n"
+                   "\t%n =w call $snprintf(l %buf, l 64, l $f2s_fmt, ..., d %x)\n"
+                   "\t%nl =l extsw %n\n"
+                   "\t%sz =l add %nl, 17\n"
+                   "\t%h =l call $malloc(l %sz)\n"
+                   "\tstorel 1, %h\n"
+                   "\t%hl =l add %h, 8\n\tstorel %nl, %hl\n"
+                   "\t%p =l add %h, 16\n"
+                   "\t%cpy =l add %nl, 1\n"
+                   "\tcall $memcpy(l %p, l %buf, l %cpy)\n"
+                   "\tret %p\n}\n";
+        }
+        if (needChr_) {
+            // chr(n): one-byte rc string; n outside 0..255 traps like an
+            // out-of-bounds index.
+            mod << "data $chr_range_msg = { b \"runtime error: chr value %lld is "
+                   "outside 0..255\", b 10, b 0 }\n"
+                   "function l $simple_chr(l %n) {\n@start\n"
+                   "\t%neg =w csltl %n, 0\n"
+                   "\t%big =w csgtl %n, 255\n"
+                   "\t%bad =w or %neg, %big\n"
+                   "\tjnz %bad, @bad, @ok\n"
+                   "@bad\n"
+                   "\tcall $printf(l $chr_range_msg, ..., l %n)\n"
+                   "\tcall $exit(w 1)\n"
+                   "\thlt\n"
+                   "@ok\n"
+                   "\t%h =l call $malloc(l 18)\n"
+                   "\tstorel 1, %h\n"
+                   "\t%hl =l add %h, 8\n\tstorel 1, %hl\n"
+                   "\t%p =l add %h, 16\n"
+                   "\tstoreb %n, %p\n"
+                   "\t%z =l add %p, 1\n\tstoreb 0, %z\n"
+                   "\tret %p\n}\n";
+        }
         if (needStrToInt_) {
             // parse an optional sign then leading digits; stop at the first
             // non-digit. Non-numeric input yields 0.
@@ -1385,6 +1425,7 @@ private:
     bool needErr_ = false, needIo_ = false, needMap_ = false;
     bool needList_ = false;
     bool needSubstr_ = false, needIntToStr_ = false, needStrToInt_ = false;
+    bool needFloatToStr_ = false, needChr_ = false;
     bool needCBytes_ = false;
     bool needClock_ = false;
     bool needErrno_ = false;
@@ -2875,6 +2916,12 @@ private:
     void genStmt(Stmt& s) {
         switch (s.kind) {
         case StmtKind::Let: {
+            // let _ = expr;  — evaluate for effect, bind nothing. The
+            // statement-end flushTemps releases any owned result.
+            if (s.names.empty() && s.name == "_") {
+                genExpr(*s.expr);
+                break;
+            }
             // let (a, b) = f();  — the call fills a buffer; every reference
             // in it transfers to the new slots (or is released for `_`)
             if (!s.names.empty()) {
@@ -4314,8 +4361,46 @@ private:
             std::string v = genExpr(*e.lhs);
             const Type& from = e.lhs->type;
             const Type& to = e.type;
-            // str(int) and int(str): both call an emitted runtime helper
-            if (to.kind == TypeKind::Str) {          // int -> decimal string
+            // str(int), str(float), str(bool) and int(str)
+            if (to.kind == TypeKind::Str) {
+                if (from.kind == TypeKind::Bool) {
+                    // pick one of two immortal literals, like print(bool)
+                    std::string slot = hiddenSlot("b2s", 8);
+                    std::string tL = newLbl("str_bool_true");
+                    std::string fL = newLbl("str_bool_false");
+                    std::string eL = newLbl("str_bool_end");
+                    emit("jnz " + v + ", " + tL + ", " + fL);
+                    terminated_ = true;
+                    placeLabel(tL);
+                    std::string pt = newTmp();
+                    emit(pt + " =l add " + strLabel("true") + ", 16");
+                    emit("storel " + pt + ", " + slot);
+                    emit("jmp " + eL);
+                    terminated_ = true;
+                    placeLabel(fL);
+                    std::string pf = newTmp();
+                    emit(pf + " =l add " + strLabel("false") + ", 16");
+                    emit("storel " + pf + ", " + slot);
+                    emit("jmp " + eL);
+                    terminated_ = true;
+                    placeLabel(eL);
+                    std::string t = newTmp();
+                    emit(t + " =l loadl " + slot);
+                    return t; // immortal literal: nothing to release
+                }
+                if (from.kind == TypeKind::Float) {
+                    // same text print() writes: printf("%g")
+                    needFloatToStr_ = true;
+                    std::string d = v;
+                    if (from.bits == 32) {
+                        d = newTmp();
+                        emit(d + " =d exts " + v);
+                    }
+                    std::string t = newTmp();
+                    emit(t + " =l call $simple_float_to_str(d " + d + ")");
+                    pushTemp(t, e.type);
+                    return t;
+                }
                 needIntToStr_ = true;
                 // widen a narrow int to a full 64-bit value first
                 std::string w = v;
@@ -4879,6 +4964,14 @@ private:
             std::string b = genExpr(*e.args[2]);
             std::string t = newTmp();
             emit(t + " =l call $simple_substr(l " + s + ", l " + a + ", l " + b + ")");
+            pushTemp(t, Type{TypeKind::Str});
+            return t;
+        }
+        if (e.str == "chr") {
+            needChr_ = true;
+            std::string n = genExpr(*e.args[0]);
+            std::string t = newTmp();
+            emit(t + " =l call $simple_chr(l " + n + ")");
             pushTemp(t, Type{TypeKind::Str});
             return t;
         }

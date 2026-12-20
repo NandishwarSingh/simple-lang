@@ -102,8 +102,9 @@ let y = float(7) / 2.0;   // ✅ convert first
 let z = 7 / 2;            // this is INTEGER division -> 3
 ```
 
-**R12 — Conversions are function calls.** `int(s)`, `str(n)`, `float(n)`,
-`u8(x)`, `i32(x)`, `u64(x)`, … There is no `as`, no implicit widening.
+**R12 — Conversions are function calls.** `int(s)`, `str(n)` (int, float, or
+bool), `float(n)`, `chr(n)`, `u8(x)`, `i32(x)`, `u64(x)`, … There is no `as`,
+no implicit widening.
 
 **R13 — `s[i]` on a string returns an `int` (the byte), not a character or
 string.** `==` on strings compares **content**. Build strings with `+` and

@@ -58,6 +58,10 @@ already refuses `x = ...` unless `x` was declared `let mut`.
 
 Shadowing is allowed in inner scopes; redeclaring in the same scope is an error.
 
+`let _ = expr;` evaluates `expr` for its side effects and binds nothing: the
+value is released immediately, and any number of these may appear in one
+scope. (This is the single-value form of `_` in `let (a, _) = f();`.)
+
 ### Functions
 
 ```
@@ -125,9 +129,12 @@ byte-for-byte over the full length — never identity, and NUL-safe (a
 uses the length header + `memcmp`, not `strcmp`).
 **v0.7 string tools:** `s[i]` reads the byte at i (an int 0..255,
 bounds-checked); `substr(s, a, b)` returns the slice `[a, b)` (bounds
-clamped); `str(n)` formats an int as decimal; `int(s)` parses a leading
-integer (0 if none). Character literals `'A'` are int byte values, so a
-lexer can write `c >= 'a' && c <= 'z'`.
+clamped); `str(x)` formats an `int` as decimal, a `float` exactly as
+`print()` writes it (`%g`), or a `bool` as `"true"` / `"false"`; `int(s)`
+parses a leading integer (0 if none); `chr(n)` builds a one-byte `str` from
+byte `n` (outside 0..255 stops the program, like a bounds error). Character
+literals `'A'` are int byte values, so a lexer can write
+`c >= 'a' && c <= 'z'`.
 
 ### `for` loops (v0.2)
 
@@ -310,6 +317,9 @@ user code, so `lib/json.simp` has no `unsafe` at all. See `lib/README.md`.
 
 - `print(x)` — prints an `int`, `bool`, or `str` followed by a newline.
 - `len(x)` — length of a `str` (runtime) or array (compile-time constant).
+- `str(x)` — convert an `int`, `float` (the same text `print` writes), or
+  `bool` to a `str`; `chr(n: int) -> str` builds a one-byte string
+  (`n` outside 0..255 stops the program with a bounds-style error).
 - `send(ch, v)` / `recv(ch)` — blocking channel operations (v0.4).
 - `fail(msg)` — builds an `error` from a `str` (v0.8); `ok` is its
   zero. (Shadowable like any name; not reserved words.)

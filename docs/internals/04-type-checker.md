@@ -180,3 +180,24 @@ Both are safe (no `requireUnsafe`), registered in the built-in
 redefine/spawn guards, and checked in `checkExpr`. `append_file` takes two
 `str` arguments and returns `error`. `list_dir` takes one `str` argument and
 returns `Multi` `(list str, error)` via `builtinRets`.
+
+## Discard bindings (`let _ = expr`)
+
+`_` in a single `let` is a pure discard, matching the `_` slot of
+`let (a, _) = f();`. `checkStmt` checks the initializer and then, when
+`s.name == "_"`, refuses only a `Multi` result (that still needs the
+destructuring form) and binds no name. Because nothing enters the scope
+map, the duplicate-name check never fires and the form may repeat freely.
+`let _ = <void call>;` is accepted: evaluating a void expression and
+binding nothing is well-formed. The annotation path is skipped too — there
+is no binding to annotate.
+
+## String conversions and `chr`
+
+`str(x)` is still an `ExprKind::Cast`, so sema widens its source rule from
+`isInt` to `isInt || Bool || Float`; everything else is unchanged
+(`int(s)` remains the only parse-from-string cast). `chr` is a new safe
+built-in registered in both built-in guards (redefine and spawn) and
+checked right after `substr`: one argument, coerced to a strict 64-bit
+signed `int` exactly like `str_from`'s length, result `str`. The 0..255
+range is a *runtime* check, so no new type-level error exists.

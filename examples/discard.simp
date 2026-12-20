@@ -1,0 +1,16 @@
+fn tag(name: str) -> str {
+    return name + ":" + str(len(name));
+}
+
+fn main() {
+    let _ = tag("one");
+    let _ = tag("two");
+    let _ = tag("three");
+    let _ = 6 * 7;
+    {
+        let _ = tag("inner");
+        let _ = "literal";
+    }
+    print("discarded 6 expressions");
+    print(tag("kept"));
+}

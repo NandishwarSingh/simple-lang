@@ -1,0 +1,13 @@
+fn main() {
+    print(str(true));
+    print(str(false));
+    print(str(42));
+    print(str(2.5));
+    print(str(float(7) / 2.0));
+    print(str(-0.25));
+    let small: f32 = 1.5;
+    print(str(small));
+    print(chr(65) + chr(66) + chr(67));
+    print(len(chr(0)));
+    print(len(chr(255)));
+}

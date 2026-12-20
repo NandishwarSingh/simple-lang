@@ -86,6 +86,23 @@ checks it: `let x: bool = 5;` is a compile error, not a conversion.
 Simple **never converts types silently**. An `int` is never secretly a `bool`;
 `if (1)` is an error, not "truthy". What you write is what happens.
 
+## Converting values
+
+Conversions are function calls, never something that happens behind your
+back: `int(x)`, `float(x)`, `u8(x)`, … . `str` accepts the three printable
+kinds directly, and `chr` turns a byte back into text:
+
+```simp
+print(str(42));       // 42
+print(str(2.5));      // 2.5   — the same text print(2.5) writes
+print(str(true));     // true
+print(chr(65));       // A     — a one-byte string from 0..255
+```
+
+`chr(n)` is the inverse of indexing a string: `"ABC"[0]` is `65`, and
+`chr(65)` is `"A"`. A byte outside 0..255 stops the program with the same
+kind of bounds error as a bad index.
+
 ## Scopes and shadowing
 
 Braces create scopes, and inner scopes can *shadow* outer names:
@@ -102,7 +119,9 @@ fn main() {
 ```
 
 Declaring the same name twice in the *same* scope is an error — that's
-almost always a mistake, so the compiler treats it as one.
+almost always a mistake, so the compiler treats it as one. The one exception
+is `_`, which never binds a name: `let _ = expr;` evaluates and releases the
+value, so you can write it as many times as you like in one scope.
 
 ## Try it
 

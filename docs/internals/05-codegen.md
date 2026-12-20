@@ -554,6 +554,34 @@ unwritable-path errors carry the path, golden test `io` runs under a
 new stdin-redirect facility in the harness (`tests/stdin/<name>.txt`),
 zero leaks on all paths including exit.
 
+## Discards and text conversions
+
+- **`let _ = expr;` never allocates a slot.** `genStmt(StmtKind::Let)`
+  evaluates the initializer and stops; the statement-end `flushTemps()`
+  releases every owned value it produced (a call result, a concat, a list
+  literal, …). Borrowed values (a variable, a string literal) push no temp,
+  so nothing is released that the program still owns. This is why an
+  arbitrary number of discards in one scope costs one evaluation each and
+  leaks nothing: the 100k-iteration loop test measures the same live blocks
+  as the named-variable control.
+- **`str(bool)`** selects between two immortal literals (`strLabel("true")`
+  / `"false"`, rc = -1) through a hidden slot, the same branch structure
+  `print(bool)` uses. No allocation, nothing to release.
+- **`str(float)`** promotes an `f32` to `double` and calls
+  `$simple_float_to_str`, a runtime helper that `snprintf`s `%g` into a
+  64-byte stack buffer — deliberately the same format `print(float)` uses —
+  then wraps `n` bytes in a fresh string (`malloc n+17`, rc = 1, length, NUL).
+  The result is an owned temp.
+- **`chr(n)`** calls `$simple_chr`, which traps like the bounds check
+  (`printf` the message, `exit(1)`, `hlt`) when `n < 0 || n > 255`, else
+  allocates an 18-byte string (16-byte header + one byte + NUL), stores the
+  byte and length 1, and returns the payload. Owned temp.
+
+Verified: `examples/discard.simp` and `examples/strconv.simp` under opt and
+`--no-opt`; `chr(-1)` / `chr(256)` exit 1 with
+`runtime error: chr value N is outside 0..255`; the discard loop is
+leak-flat against the named-variable control.
+
 ## Maps (v0.9)
 
 `map K V` is the largest piece of emitted runtime yet (~340 lines of
