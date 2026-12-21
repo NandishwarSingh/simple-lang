@@ -304,11 +304,14 @@ Paths are relative to the importing file. There is one flat program; an
 imported function is called by its plain name unless you alias the import.
 
 Bundled libraries live in `lib/` (`json.simp`, `strings.simp`, `process.simp`,
-`http.simp`, `sqlite.simp`). `lib/http.simp` wraps libcurl in memory
-(`open_memstream`, flushed before reading) and requires `--link curl`; call
-`http_init()` once at startup. `lib/sqlite.simp` wraps libsqlite3 with opaque
-safe handles, no `sqlite3_exec` callbacks, length-preserving NUL-safe text/blob
-binds and reads, and `db_tx` helpers; it requires `--link sqlite3`.
+`http.simp`, `sqlite.simp`, `sodium.simp`). `lib/http.simp` wraps libcurl in
+memory (`open_memstream`, flushed before reading) and requires `--link curl`;
+call `http_init()` once at startup. `lib/sqlite.simp` wraps libsqlite3 with
+opaque safe handles, no `sqlite3_exec` callbacks, length-preserving NUL-safe
+text/blob binds and reads, and `db_tx` helpers; it requires `--link sqlite3`.
+`lib/sodium.simp` wraps libsodium (sealed boxes, Ed25519 detached signatures,
+SHA-256, `random_bytes`, `ct_equal`, hex helpers) with exact byte-length checks
+and requires `--link sodium`.
 
 ### `unsafe` and C interop (only when explicitly required)
 ```simp

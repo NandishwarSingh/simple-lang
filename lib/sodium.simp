@@ -1,0 +1,364 @@
+// sodium.simp: libsodium bindings for Simple.
+//
+// Requires linking with libsodium:
+//   simplec your_program.simp --link sodium -o your_program
+// On macOS with Homebrew:
+//   simplec your_program.simp --libdir "$(brew --prefix libsodium)/lib" --link sodium -o your_program
+//
+// Safe API: keys, nonces, digests, and ciphertexts are passed and returned as
+// `str` (length-prefixed raw bytes, NUL-safe) with exact length checks before
+// calling libsodium. Callers never need `unsafe` or raw pointers.
+//
+// Initialization: sodium_init_once() calls sodium_init() and treats both 0
+// (initialized) and 1 (already initialized) as success, and < 0 as failure.
+// Every function calls sodium_init_once() automatically; calling it once at
+// startup before spawning threads is still recommended.
+//
+// Sizes (bytes):
+//   crypto_box_seal:       pk = 32, sk = 32, overhead = 48
+//   crypto_sign (ed25519): pk = 32, sk = 64, sig = 64
+//   sha256:                digest = 32
+
+extern fn sodium_init() -> i32;
+extern fn sodium_memcmp(b1: str, b2: str, len: u64) -> i32;
+extern fn randombytes_buf(buf: *u8, size: u64);
+extern fn crypto_box_keypair(pk: *u8, sk: *u8) -> i32;
+extern fn crypto_box_seal(c: *u8, m: str, mlen: u64, pk: *u8) -> i32;
+extern fn crypto_box_seal_open(m: *u8, c: *u8, clen: u64, pk: *u8, sk: *u8) -> i32;
+extern fn crypto_sign_keypair(pk: *u8, sk: *u8) -> i32;
+extern fn crypto_sign_detached(sig: *u8, siglen: *u64, m: str, mlen: u64, sk: str) -> i32;
+extern fn crypto_sign_verify_detached(sig: str, m: str, mlen: u64, pk: str) -> i32;
+extern fn crypto_hash_sha256(out_buf: *u8, src: str, srclen: u64) -> i32;
+extern fn malloc(size: u64) -> *u8;
+extern fn free(p: *u8);
+
+// Size constants (Simple has no module-level consts).
+fn sodium_box_pk_bytes() -> int { return 32; }
+fn sodium_box_sk_bytes() -> int { return 32; }
+fn sodium_box_seal_bytes() -> int { return 48; }
+fn sodium_sign_pk_bytes() -> int { return 32; }
+fn sodium_sign_sk_bytes() -> int { return 64; }
+fn sodium_sign_sig_bytes() -> int { return 64; }
+fn sodium_sha256_bytes() -> int { return 32; }
+
+fn sodium_init_once() -> error {
+    let mut rc = 0;
+    unsafe {
+        rc = int(sodium_init());
+    }
+    if (rc < 0) {
+        return fail("sodium: sodium_init failed");
+    }
+    return ok;
+}
+
+// ---- hex helpers ----
+
+fn sodium_hex_val(c: int) -> int {
+    if (c >= '0' && c <= '9') { return c - '0'; }
+    if (c >= 'a' && c <= 'f') { return 10 + (c - 'a'); }
+    if (c >= 'A' && c <= 'F') { return 10 + (c - 'A'); }
+    return -1;
+}
+
+fn hex_encode(data: str) -> str {
+    let n = len(data);
+    if (n == 0) { return ""; }
+    let tbl = "0123456789abcdef";
+    let mut out = "";
+    unsafe {
+        let buf = malloc(u64(n * 2));
+        if (buf == null) { return ""; }
+        for (i in 0..n) {
+            let b = data[i];
+            *(buf + i * 2) = u8(tbl[b / 16]);
+            *(buf + i * 2 + 1) = u8(tbl[b % 16]);
+        }
+        out = str_from(buf, n * 2);
+        free(buf);
+    }
+    return out;
+}
+
+fn hex_decode(s: str) -> (str, error) {
+    let n = len(s);
+    if (n == 0) { return "", ok; }
+    if (n % 2 != 0) {
+        return "", fail("sodium: hex string has odd length");
+    }
+    let out_len = n / 2;
+    let mut out = "";
+    let mut bad = false;
+    unsafe {
+        let buf = malloc(u64(out_len));
+        if (buf == null) {
+            return "", fail("sodium: out of memory in hex_decode");
+        }
+        for (i in 0..out_len) {
+            let hi = sodium_hex_val(s[i * 2]);
+            let lo = sodium_hex_val(s[i * 2 + 1]);
+            if (hi < 0 || lo < 0) {
+                bad = true;
+                break;
+            }
+            *(buf + i) = u8(hi * 16 + lo);
+        }
+        if (!bad) {
+            out = str_from(buf, out_len);
+        }
+        free(buf);
+    }
+    if (bad) {
+        return "", fail("sodium: invalid hex character");
+    }
+    return out, ok;
+}
+
+// ---- randomness and constant-time comparison ----
+
+fn random_bytes(n: int) -> (str, error) {
+    if (n < 0) { return "", fail("sodium: random_bytes length must be non-negative"); }
+    if (n == 0) { return "", ok; }
+    let e_init = sodium_init_once();
+    if (e_init != ok) { return "", e_init; }
+    let mut out = "";
+    unsafe {
+        let buf = malloc(u64(n));
+        if (buf == null) { return "", fail("sodium: out of memory in random_bytes"); }
+        randombytes_buf(buf, u64(n));
+        out = str_from(buf, n);
+        free(buf);
+    }
+    return out, ok;
+}
+
+fn ct_equal(a: str, b: str) -> bool {
+    let na = len(a);
+    if (na != len(b)) { return false; }
+    if (na == 0) { return true; }
+    let mut eq = false;
+    unsafe {
+        eq = int(sodium_memcmp(a, b, u64(na))) == 0;
+    }
+    return eq;
+}
+
+// ---- internal copy helper ----
+
+fn sodium_copy_bytes_to(src: str, dst: *u8) {
+    unsafe {
+        for (i in 0..len(src)) {
+            *(dst + i) = u8(src[i]);
+        }
+    }
+}
+
+// ---- sealed boxes (X25519 + Blake2b + XSalsa20-Poly1305) ----
+
+// Returns (pk_32_bytes, sk_32_bytes, error).
+fn box_keypair() -> (str, str, error) {
+    let e_init = sodium_init_once();
+    if (e_init != ok) { return "", "", e_init; }
+    let pk_len = sodium_box_pk_bytes();
+    let sk_len = sodium_box_sk_bytes();
+    let mut pk_out = "";
+    let mut sk_out = "";
+    let mut rc = 1;
+    unsafe {
+        let pk = malloc(u64(pk_len));
+        let sk = malloc(u64(sk_len));
+        if (pk == null || sk == null) {
+            if (pk != null) { free(pk); }
+            if (sk != null) { free(sk); }
+            return "", "", fail("sodium: out of memory in box_keypair");
+        }
+        rc = int(crypto_box_keypair(pk, sk));
+        if (rc == 0) {
+            pk_out = str_from(pk, pk_len);
+            sk_out = str_from(sk, sk_len);
+        }
+        free(pk);
+        free(sk);
+    }
+    if (rc != 0) { return "", "", fail("sodium: box_keypair failed"); }
+    return pk_out, sk_out, ok;
+}
+
+// Seals `msg` anonymously to recipient's 32-byte public key.
+// Returns (ciphertext_of_len_msg_plus_48, error).
+fn box_seal(msg: str, pk: str) -> (str, error) {
+    if (len(pk) != sodium_box_pk_bytes()) {
+        return "", fail("sodium: box_seal public key must be 32 bytes");
+    }
+    let e_init = sodium_init_once();
+    if (e_init != ok) { return "", e_init; }
+    let clen = len(msg) + sodium_box_seal_bytes();
+    let mut out = "";
+    let mut rc = 1;
+    unsafe {
+        let pkb = malloc(u64(sodium_box_pk_bytes()));
+        let cb = malloc(u64(clen));
+        if (pkb == null || cb == null) {
+            if (pkb != null) { free(pkb); }
+            if (cb != null) { free(cb); }
+            return "", fail("sodium: out of memory in box_seal");
+        }
+        sodium_copy_bytes_to(pk, pkb);
+        rc = int(crypto_box_seal(cb, msg, u64(len(msg)), pkb));
+        if (rc == 0) {
+            out = str_from(cb, clen);
+        }
+        free(pkb);
+        free(cb);
+    }
+    if (rc != 0) { return "", fail("sodium: box_seal failed"); }
+    return out, ok;
+}
+
+// Opens a sealed box with the recipient's 32-byte (pk, sk).
+// Fails on tampered ciphertext, truncated input, or wrong keypair.
+fn box_seal_open(ciphertext: str, pk: str, sk: str) -> (str, error) {
+    if (len(pk) != sodium_box_pk_bytes()) {
+        return "", fail("sodium: box_seal_open public key must be 32 bytes");
+    }
+    if (len(sk) != sodium_box_sk_bytes()) {
+        return "", fail("sodium: box_seal_open secret key must be 32 bytes");
+    }
+    let clen = len(ciphertext);
+    let overhead = sodium_box_seal_bytes();
+    if (clen < overhead) {
+        return "", fail("sodium: box_seal_open ciphertext must be at least 48 bytes");
+    }
+    let e_init = sodium_init_once();
+    if (e_init != ok) { return "", e_init; }
+    let mlen = clen - overhead;
+    let mut out = "";
+    let mut rc = 1;
+    unsafe {
+        let pkb = malloc(u64(sodium_box_pk_bytes()));
+        let skb = malloc(u64(sodium_box_sk_bytes()));
+        let cb = malloc(u64(clen));
+        let mut alloc_len = mlen;
+        if (alloc_len == 0) { alloc_len = 1; }
+        let mb = malloc(u64(alloc_len));
+        if (pkb == null || skb == null || cb == null || mb == null) {
+            if (pkb != null) { free(pkb); }
+            if (skb != null) { free(skb); }
+            if (cb != null) { free(cb); }
+            if (mb != null) { free(mb); }
+            return "", fail("sodium: out of memory in box_seal_open");
+        }
+        sodium_copy_bytes_to(pk, pkb);
+        sodium_copy_bytes_to(sk, skb);
+        sodium_copy_bytes_to(ciphertext, cb);
+        rc = int(crypto_box_seal_open(mb, cb, u64(clen), pkb, skb));
+        if (rc == 0 && mlen > 0) {
+            out = str_from(mb, mlen);
+        }
+        free(pkb);
+        free(skb);
+        free(cb);
+        free(mb);
+    }
+    if (rc != 0) {
+        return "", fail("sodium: box_seal_open failed (tampered or wrong key)");
+    }
+    return out, ok;
+}
+
+// ---- detached signatures (Ed25519) ----
+
+// Returns (pk_32_bytes, sk_64_bytes, error).
+fn sign_keypair() -> (str, str, error) {
+    let e_init = sodium_init_once();
+    if (e_init != ok) { return "", "", e_init; }
+    let pk_len = sodium_sign_pk_bytes();
+    let sk_len = sodium_sign_sk_bytes();
+    let mut pk_out = "";
+    let mut sk_out = "";
+    let mut rc = 1;
+    unsafe {
+        let pk = malloc(u64(pk_len));
+        let sk = malloc(u64(sk_len));
+        if (pk == null || sk == null) {
+            if (pk != null) { free(pk); }
+            if (sk != null) { free(sk); }
+            return "", "", fail("sodium: out of memory in sign_keypair");
+        }
+        rc = int(crypto_sign_keypair(pk, sk));
+        if (rc == 0) {
+            pk_out = str_from(pk, pk_len);
+            sk_out = str_from(sk, sk_len);
+        }
+        free(pk);
+        free(sk);
+    }
+    if (rc != 0) { return "", "", fail("sodium: sign_keypair failed"); }
+    return pk_out, sk_out, ok;
+}
+
+// Signs `msg` with a 64-byte Ed25519 secret key. Returns 64-byte signature.
+fn sign_detached(msg: str, sk: str) -> (str, error) {
+    if (len(sk) != sodium_sign_sk_bytes()) {
+        return "", fail("sodium: sign_detached secret key must be 64 bytes");
+    }
+    let e_init = sodium_init_once();
+    if (e_init != ok) { return "", e_init; }
+    let sig_len = sodium_sign_sig_bytes();
+    let mut out = "";
+    let mut rc = 1;
+    unsafe {
+        let sig = malloc(u64(sig_len));
+        if (sig == null) { return "", fail("sodium: out of memory in sign_detached"); }
+        let mut actual = u64(0);
+        rc = int(crypto_sign_detached(sig, &actual, msg, u64(len(msg)), sk));
+        if (rc == 0) {
+            out = str_from(sig, sig_len);
+        }
+        free(sig);
+    }
+    if (rc != 0) { return "", fail("sodium: sign_detached failed"); }
+    return out, ok;
+}
+
+// Verifies a 64-byte Ed25519 detached signature against a 32-byte public key.
+fn sign_verify_detached(sig: str, msg: str, pk: str) -> error {
+    if (len(sig) != sodium_sign_sig_bytes()) {
+        return fail("sodium: sign_verify_detached signature must be 64 bytes");
+    }
+    if (len(pk) != sodium_sign_pk_bytes()) {
+        return fail("sodium: sign_verify_detached public key must be 32 bytes");
+    }
+    let e_init = sodium_init_once();
+    if (e_init != ok) { return e_init; }
+    let mut rc = 1;
+    unsafe {
+        rc = int(crypto_sign_verify_detached(sig, msg, u64(len(msg)), pk));
+    }
+    if (rc != 0) {
+        return fail("sodium: signature verification failed");
+    }
+    return ok;
+}
+
+// ---- SHA-256 ----
+
+// Returns the 32-byte SHA-256 digest of `data` (use hex_encode() for hex).
+fn sha256(data: str) -> (str, error) {
+    let e_init = sodium_init_once();
+    if (e_init != ok) { return "", e_init; }
+    let dlen = sodium_sha256_bytes();
+    let mut out = "";
+    let mut rc = 1;
+    unsafe {
+        let buf = malloc(u64(dlen));
+        if (buf == null) { return "", fail("sodium: out of memory in sha256"); }
+        rc = int(crypto_hash_sha256(buf, data, u64(len(data))));
+        if (rc == 0) {
+            out = str_from(buf, dlen);
+        }
+        free(buf);
+    }
+    if (rc != 0) { return "", fail("sodium: sha256 failed"); }
+    return out, ok;
+}

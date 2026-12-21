@@ -229,6 +229,28 @@ Text and blob columns are bound with their explicit length and read back via
 `db_tx_commit`, and `db_tx_rollback` for transactions. See
 `examples/sqlite.simp` and `lib/README.md`.
 
+## Cryptography with `lib/sodium.simp`
+
+For sealed boxes, Ed25519 detached signatures, SHA-256, random bytes, and
+constant-time equality without `unsafe` pointer code in the caller, import
+`lib/sodium.simp` and compile with `--link sodium` (plus `--libdir
+"$(brew --prefix libsodium)/lib"` on macOS with Homebrew):
+
+```simp
+import "../lib/sodium.simp";
+
+fn main() {
+    let (pk, sk, _) = box_keypair();
+    let (ct, _) = box_seal("secret message", pk);
+    let (plain, err) = box_seal_open(ct, pk, sk);
+    if (err == ok) { print(plain); }
+}
+```
+
+Keys, digests, signatures, and ciphertexts are raw byte `str` values with
+exact length checks; use `hex_encode` and `hex_decode` when serializing as
+text. See `examples/sodium.simp` and `lib/README.md`.
+
 ---
 
 **Next:** [Maps →](14-maps.md)

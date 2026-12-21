@@ -330,7 +330,10 @@ via `http_init()`, `https_only` unless `127.0.0.1`, `follow_redirects` off by
 default, streaming `max_body_bytes` cap) and requires `--link curl`; and
 `lib/sqlite.simp` wraps libsqlite3 (no `sqlite3_exec` callbacks, opaque safe
 handles, `SQLITE_TRANSIENT` + explicit byte lengths so embedded NULs survive,
-`db_tx` transactions) and requires `--link sqlite3`.
+`db_tx` transactions) and requires `--link sqlite3`; and `lib/sodium.simp`
+wraps libsodium (sealed boxes, Ed25519 detached signatures, SHA-256,
+`random_bytes`, `ct_equal`, hex helpers, exact byte-length checks) and
+requires `--link sodium` (with Homebrew `--libdir` on macOS).
 
 ### Built-ins
 

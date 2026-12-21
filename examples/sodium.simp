@@ -1,0 +1,86 @@
+// sodium.simp: lib/sodium.simp end-to-end test and example.
+// Compile (Linux): simplec examples/sodium.simp --link sodium -o build/sodium
+// Compile (macOS): simplec examples/sodium.simp --libdir "$(brew --prefix libsodium)/lib" --link sodium -o build/sodium
+// Covers: sodium_init_once, box_keypair / box_seal / box_seal_open (including
+// NUL bytes, empty message, tampered box and wrong key refusal),
+// sign_keypair / sign_detached / sign_verify_detached (including tampered
+// message refusal), sha256 known vector, random_bytes, ct_equal, and
+// hex_encode / hex_decode. Pure safe Simple in the caller.
+
+import "../lib/sodium.simp";
+
+fn check(name: str, cond: bool) -> bool {
+    if (cond) {
+        print("PASS " + name);
+    } else {
+        print("FAIL " + name);
+    }
+    return cond;
+}
+
+fn flip_first_byte(s: str) -> str {
+    return chr((s[0] + 1) % 256) + substr(s, 1, len(s));
+}
+
+fn main() -> int {
+    let mut good = true;
+
+    good = check("init", sodium_init_once() == ok) && good;
+
+    // Hex round trip and error cases
+    let raw = chr(0) + chr(15) + chr(16) + chr(255) + "Z";
+    let hx = hex_encode(raw);
+    let (dec, e_dec) = hex_decode(hx);
+    let (_, e_odd) = hex_decode("abc");
+    let (_, e_bad) = hex_decode("zz");
+    good = check("hex_roundtrip", hx == "000f10ff5a" && e_dec == ok && dec == raw) && good;
+    good = check("hex_invalid_refused", e_odd != ok && e_bad != ok) && good;
+
+    // SHA-256 known test vector: SHA-256("abc")
+    let (dig, e_dig) = sha256("abc");
+    good = check("sha256_abc", e_dig == ok && len(dig) == 32 &&
+        hex_encode(dig) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") && good;
+
+    // Random bytes and constant-time equality
+    let (r1, er1) = random_bytes(32);
+    let (r2, er2) = random_bytes(32);
+    good = check("random_bytes", er1 == ok && er2 == ok && len(r1) == 32 && len(r2) == 32 && !ct_equal(r1, r2)) && good;
+    good = check("ct_equal", ct_equal("secret", "secret") && !ct_equal("secret", "secreT") && !ct_equal("a", "ab") && ct_equal("", "")) && good;
+
+    // Sealed box round trip (with embedded NUL) + empty + tamper + wrong key
+    let (pk1, sk1, ek1) = box_keypair();
+    let (pk2, sk2, ek2) = box_keypair();
+    good = check("box_keypair_sizes", ek1 == ok && ek2 == ok && len(pk1) == 32 && len(sk1) == 32) && good;
+
+    let msg = "hello" + chr(0) + "sealed" + chr(255);
+    let (ct, es) = box_seal(msg, pk1);
+    let (opened, eo) = box_seal_open(ct, pk1, sk1);
+    good = check("box_seal_open_roundtrip", es == ok && len(ct) == len(msg) + 48 && eo == ok && opened == msg) && good;
+
+    let (ct_empty, ese) = box_seal("", pk1);
+    let (op_empty, eoe) = box_seal_open(ct_empty, pk1, sk1);
+    good = check("box_seal_open_empty", ese == ok && len(ct_empty) == 48 && eoe == ok && op_empty == "") && good;
+
+    let (_, e_tamper) = box_seal_open(flip_first_byte(ct), pk1, sk1);
+    let (_, e_wrong) = box_seal_open(ct, pk2, sk2);
+    let (_, e_short_pk) = box_seal("hi", "short");
+    good = check("box_tamper_and_wrong_key_refused", e_tamper != ok && e_wrong != ok && e_short_pk != ok) && good;
+
+    // Detached Ed25519 signature + tampered message + wrong key + bad length
+    let (spk1, ssk1, esk1) = sign_keypair();
+    let (spk2, _, esk2) = sign_keypair();
+    good = check("sign_keypair_sizes", esk1 == ok && esk2 == ok && len(spk1) == 32 && len(ssk1) == 64) && good;
+
+    let payload = "release-feed/1\nversion=0.2.0\n";
+    let (sig, esig) = sign_detached(payload, ssk1);
+    good = check("sign_verify_ok", esig == ok && len(sig) == 64 && sign_verify_detached(sig, payload, spk1) == ok) && good;
+    good = check("sign_tampered_refused", sign_verify_detached(sig, payload + "!", spk1) != ok) && good;
+    good = check("sign_wrong_key_refused", sign_verify_detached(sig, payload, spk2) != ok) && good;
+    good = check("sign_bad_len_refused", sign_verify_detached("short", payload, spk1) != ok) && good;
+
+    if (good) {
+        print("SODIUM OK");
+        return 0;
+    }
+    return 1;
+}

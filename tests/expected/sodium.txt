@@ -1,0 +1,16 @@
+PASS init
+PASS hex_roundtrip
+PASS hex_invalid_refused
+PASS sha256_abc
+PASS random_bytes
+PASS ct_equal
+PASS box_keypair_sizes
+PASS box_seal_open_roundtrip
+PASS box_seal_open_empty
+PASS box_tamper_and_wrong_key_refused
+PASS sign_keypair_sizes
+PASS sign_verify_ok
+PASS sign_tampered_refused
+PASS sign_wrong_key_refused
+PASS sign_bad_len_refused
+SODIUM OK

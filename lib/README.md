@@ -129,3 +129,33 @@ Simple without raw pointers.
   `db_tx_rollback(tx) -> error`.
 
 See `examples/sqlite.simp`.
+
+## sodium.simp
+
+libsodium bindings for sealed boxes, Ed25519 detached signatures, SHA-256,
+random bytes, constant-time equality, and hex encoding/decoding. Link with
+`--link sodium` (on macOS with Homebrew, pass `--libdir "$(brew --prefix
+libsodium)/lib"`):
+
+```sh
+simplec program.simp --link sodium -o program
+```
+
+All keys, signatures, digests, and ciphertexts are `str` (raw NUL-safe bytes)
+with exact length checks before calling libsodium; callers stay in safe Simple
+with no raw pointers.
+
+- `sodium_init_once() -> error`: wraps `sodium_init()` (called automatically
+  by every function; safe to call once at startup before threads).
+- Sealed boxes (X25519): `box_keypair() -> (str, str, error)` (32 B pk, 32 B
+  sk), `box_seal(msg, pk) -> (str, error)` (adds 48 B overhead),
+  `box_seal_open(ciphertext, pk, sk) -> (str, error)` (rejects tampered or
+  short input and wrong keypairs).
+- Detached signatures (Ed25519): `sign_keypair() -> (str, str, error)` (32 B
+  pk, 64 B sk), `sign_detached(msg, sk) -> (str, error)` (64 B sig),
+  `sign_verify_detached(sig, msg, pk) -> error`.
+- Hashing & helpers: `sha256(data) -> (str, error)` (32 B digest),
+  `random_bytes(n) -> (str, error)`, `ct_equal(a, b) -> bool`
+  (`sodium_memcmp`), `hex_encode(data) -> str`, `hex_decode(s) -> (str, error)`.
+
+See `examples/sodium.simp`.
