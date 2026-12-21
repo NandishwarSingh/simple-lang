@@ -303,6 +303,9 @@ import "textkit/tally.simp" as freq;   // qualified: call freq.tally(...)
 Paths are relative to the importing file. There is one flat program; an
 imported function is called by its plain name unless you alias the import.
 
+`lib/time.simp`: `unix_ms()` is wall-clock time (now_ms is monotonic: durations
+only) and `utc_iso(ms)` formats it as ISO-8601 UTC.
+
 `lib/fs.simp`: `mkdir_p`, `path_exists`, `is_dir`, `is_symlink`, `real_path`, `change_dir`, `remove_file`,
 `remove_tree` (never follows symlinks) and `rename_path`, errors as values.
 
@@ -315,7 +318,7 @@ To write JSON, build it as a string and quote text with `json_quote(s)` from
 `lib/json.simp`; `json_str_decoded` reads any escape back, `\uXXXX` included.
 
 Bundled libraries live in `lib/` (`json.simp`, `strings.simp`, `process.simp`,
-`poll.simp`, `signal.simp`, `mcp.simp`, `fs.simp`, `http.simp`, `sqlite.simp`, `sodium.simp`, `bytes.simp`). `lib/http.simp` wraps libcurl in
+`poll.simp`, `signal.simp`, `mcp.simp`, `fs.simp`, `time.simp`, `http.simp`, `sqlite.simp`, `sodium.simp`, `bytes.simp`). `lib/http.simp` wraps libcurl in
 memory (`open_memstream`, flushed before reading) and requires `--link curl`;
 call `http_init()` once at startup. `lib/sqlite.simp` wraps libsqlite3 with
 opaque safe handles, no `sqlite3_exec` callbacks, length-preserving NUL-safe

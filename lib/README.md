@@ -74,6 +74,18 @@ and `cstr`).
 - Children start with no signals blocked (`POSIX_SPAWN_SETSIGMASK`), even
   when the parent holds some with `lib/signal.simp`.
 
+## time.simp
+
+Wall-clock time on macOS and Linux. `now_ms()` and `now_ns()` are monotonic,
+right for durations and wrong for "when": use these for timestamps.
+
+- `unix_ms() -> int`: milliseconds since 1970-01-01 UTC (`CLOCK_REALTIME`).
+- `utc_iso(ms) -> str`: an ISO-8601 UTC timestamp, `2026-12-22T00:05:07.123Z`,
+  for any `ms`, before 1970 included.
+
+`examples/time.simp` checks fixed dates (leap days, 2100, the millisecond
+before 1970) against known values.
+
 ## fs.simp
 
 Folders and paths on macOS and Linux, errors as values. It avoids `struct

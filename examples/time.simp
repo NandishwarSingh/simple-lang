@@ -1,0 +1,18 @@
+// time.simp: wall-clock time with lib/time.simp. The fixed dates are
+// checked against known values; the live clock only for being plausible.
+import "../lib/time.simp";
+
+fn main() -> int {
+    print(utc_iso(0));
+    print(utc_iso(951782400000));     // 2000-02-29, a leap day in a century leap year
+    print(utc_iso(1704067199999));    // the last millisecond of 2023
+    print(utc_iso(1709210096789));    // 2024-02-29T12:34:56.789Z
+    print(utc_iso(4102444800000));    // 2100-01-01 (2100 is not a leap year)
+    print(utc_iso(-1));               // the millisecond before 1970
+    let now = unix_ms();
+    print("unix_ms is after 2026-01-01: " + str(now > 1767225600000));
+    print("and before 2100: " + str(now < 4102444800000));
+    let iso = utc_iso(now);
+    print("now formats as 24 characters ending in Z: " + str(len(iso) == 24 && iso[23] == 'Z'));
+    return 0;
+}
