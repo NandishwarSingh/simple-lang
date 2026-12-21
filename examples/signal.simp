@@ -1,0 +1,83 @@
+// signal.simp: stop cleanly on SIGTERM and SIGINT with lib/signal.simp.
+// 1) held signals sent to ourselves don't end the program; signal_take
+//    reports each once, then 0
+// 2) a child started while they are held still dies on kill -TERM
+// 3) a work loop that waits with poll_fds sees a SIGTERM sent by another
+//    process, finishes the round and returns 0
+import "../lib/process.simp";
+import "../lib/poll.simp";
+import "../lib/signal.simp";
+
+extern fn getpid() -> i32;
+
+fn me() -> int {
+    let mut p = i32(0);
+    unsafe { p = getpid(); }
+    return int(p);
+}
+
+fn main() -> int {
+    let mut both = list int;
+    push(both, signal_term());
+    push(both, signal_int());
+    let eh = signal_hold(both);
+    if (eh != ok) { print("FAIL hold: " + eh.msg); return 1; }
+
+    // 1. Signals to ourselves are held, then taken once each.
+    let _k1 = proc_kill(me(), signal_term());
+    let _k2 = proc_kill(me(), signal_int());
+    print("still running after SIGTERM and SIGINT");
+    let (a, ea) = signal_take(both);
+    let (b, eb) = signal_take(both);
+    let (c, ec) = signal_take(both);
+    if (ea != ok || eb != ok || ec != ok) { print("FAIL take"); return 1; }
+    let mut got = list int;
+    push(got, a);
+    push(got, b);
+    sort(got);
+    print("taken: " + str(got[0]) + " and " + str(got[1]) + ", then " + str(c));
+
+    // 2. A child doesn't inherit the held signals.
+    let mut sargs = list str;
+    push(sargs, "-c");
+    push(sargs, "sleep 5");
+    let (child, es) = proc_spawn("/bin/sh", sargs, list str);
+    if (es != ok) { print("FAIL spawn: " + es.msg); return 1; }
+    let _a = fd_close(child.stdin);
+    let _b = fd_close(child.cdp_in);
+    let _c = fd_close(child.cdp_out);
+    sleep_ms(100);
+    let t0 = now_ms();
+    let _kc = proc_kill(child.pid, signal_term());
+    let (code, ew) = proc_wait(child.pid);
+    let _d = fd_close(child.stdout);
+    if (ew != ok) { print("FAIL wait: " + ew.msg); return 1; }
+    print("child killed by SIGTERM: exit=" + str(code) + ", quickly=" + str(now_ms() - t0 < 2000));
+
+    // 3. A loop that polls, and a SIGTERM from another process.
+    let mut kargs = list str;
+    push(kargs, "-c");
+    push(kargs, "sleep 0.3; kill -TERM " + str(me()));
+    let (killer, ek) = proc_spawn("/bin/sh", kargs, list str);
+    if (ek != ok) { print("FAIL spawn: " + ek.msg); return 1; }
+    let _e = fd_close(killer.stdin);
+    let _f = fd_close(killer.cdp_in);
+    let _g = fd_close(killer.cdp_out);
+    let mut fds = list int;
+    push(fds, killer.stdout);
+    let mut stop = 0;
+    let mut rounds = 0;
+    while (stop == 0 && rounds < 200) {
+        rounds = rounds + 1;
+        let (_rev, ep) = poll_fds(fds, 50);
+        if (ep != ok) { print("FAIL poll: " + ep.msg); return 1; }
+        let (s, et) = signal_take(both);
+        if (et != ok) { print("FAIL take"); return 1; }
+        stop = s;
+    }
+    let (kcode, _kw) = proc_wait(killer.pid);
+    let _h = fd_close(killer.stdout);
+    print("loop stopped on signal " + str(stop) + " after more than one round=" + str(rounds > 1) + ", killer exit=" + str(kcode));
+    print("clean exit");
+    return 0;
+}

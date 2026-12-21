@@ -1,0 +1,80 @@
+// signal.simp: stop on SIGTERM or SIGINT cleanly, with no signal handler.
+//
+// signal_hold(sigs) blocks the given signals for this process, so they stay
+// pending instead of ending it. The program then asks signal_take(sigs) in
+// its main loop (for example after each poll_fds timeout): it returns the
+// first pending one, consuming it, or 0 when none is pending. Nothing runs
+// inside a handler, so nothing has to be async-signal-safe.
+//
+// Children started with proc_spawn begin with nothing blocked, so kill -TERM
+// still works on them.
+//
+// sigset_t is 4 bytes on macOS and 128 on Linux; a 128-byte buffer covers
+// both. SIG_BLOCK is 1 on macOS and 0 on Linux. The signal numbers used here
+// (SIGHUP 1, SIGINT 2, SIGTERM 15) are the same on both.
+
+extern fn sigemptyset(set: *u8) -> i32;
+extern fn sigaddset(set: *u8, sig: i32) -> i32;
+extern fn sigismember(set: *u8, sig: i32) -> i32;
+extern fn sigprocmask(how: i32, set: *u8, old: *u8) -> i32;
+extern fn sigpending(set: *u8) -> i32;
+extern fn sigwait(set: *u8, sig: *i32) -> i32;
+extern fn malloc(size: u64) -> *u8;
+extern fn free(p: *u8);
+
+fn signal_hup() -> int { return 1; }
+fn signal_int() -> int { return 2; }
+fn signal_term() -> int { return 15; }
+
+fn signal_block_how() -> int {
+    if (target_os() == "linux") { return 0; }
+    return 1;
+}
+
+// Block `sigs` for this process: they no longer end it, and wait pending
+// until signal_take asks for them.
+fn signal_hold(sigs: list int) -> error {
+    if (len(sigs) == 0) { return fail("signal_hold: no signals given"); }
+    let mut rc = i32(0);
+    unsafe {
+        let set = malloc(u64(128));
+        rc = sigemptyset(set);
+        for (i in 0..len(sigs)) {
+            rc = rc | sigaddset(set, i32(sigs[i]));
+        }
+        if (rc == i32(0)) {
+            rc = sigprocmask(i32(signal_block_how()), set, null);
+        }
+        free(set);
+    }
+    if (rc != i32(0)) { return fail("signal_hold: sigprocmask failed"); }
+    return ok;
+}
+
+// The first of `sigs` that is pending, consumed so it is reported once, or 0
+// when none is. Only meaningful for signals blocked with signal_hold.
+fn signal_take(sigs: list int) -> (int, error) {
+    let mut got = 0;
+    let mut rc = i32(0);
+    unsafe {
+        let pending = malloc(u64(128));
+        let one = malloc(u64(128));
+        rc = sigemptyset(pending);
+        rc = rc | sigpending(pending);
+        if (rc == i32(0)) {
+            for (i in 0..len(sigs)) {
+                if (got == 0 && sigismember(pending, i32(sigs[i])) == i32(1)) {
+                    let _e = sigemptyset(one);
+                    let _a = sigaddset(one, i32(sigs[i]));
+                    let mut which = i32(0);
+                    rc = sigwait(one, &which); // returns at once: it is pending
+                    if (rc == i32(0)) { got = int(which); }
+                }
+            }
+        }
+        free(pending);
+        free(one);
+    }
+    if (rc != i32(0)) { return 0, fail("signal_take: sigpending/sigwait failed"); }
+    return got, ok;
+}

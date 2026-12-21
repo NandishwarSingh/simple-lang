@@ -307,6 +307,34 @@ fn main() {
 Any bit in a revents value means "read now": at end of file Linux sets only
 POLLHUP, not POLLIN. See `examples/poll.simp` and `lib/README.md`.
 
+## Stopping cleanly with `lib/signal.simp`
+
+A program that runs for a long time should finish what it's doing when it's
+told to stop, not die halfway. Hold the stop signals, then check for them in
+the main loop:
+
+```simp
+import "../lib/signal.simp";
+
+fn main() -> int {
+    let mut stops = list int;
+    push(stops, signal_term());
+    push(stops, signal_int());
+    let _e = signal_hold(stops);
+    while (true) {
+        // ... a round of work, or a poll_fds with a timeout ...
+        let (sig, _te) = signal_take(stops);
+        if (sig != 0) { break; }
+    }
+    // clean up, then
+    return 0;
+}
+```
+
+There is no signal handler: the signal waits until the loop asks for it.
+Children started with `proc_spawn` don't inherit the held signals. See
+`examples/signal.simp`.
+
 ---
 
 **Next:** [Maps →](14-maps.md)

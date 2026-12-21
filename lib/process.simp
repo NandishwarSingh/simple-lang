@@ -9,6 +9,9 @@
 // - Every pipe end is moved to fd >= 10 via F_DUPFD, then marked FD_CLOEXEC, before dup2 so
 //   child descriptors 0, 1, 3, and 4 can never collide with allocated pipe ends,
 //   and every descriptor kept by the parent carries FD_CLOEXEC.
+// - The child starts with no signals blocked (POSIX_SPAWN_SETSIGMASK, 8 on
+//   macOS and Linux), even when the parent holds some with lib/signal.simp;
+//   otherwise a child would inherit a blocked SIGTERM and ignore kill -TERM.
 // - All errors are returned as (T, error) or error.
 // - The constants used (F_DUPFD=0, F_SETFD=2, FD_CLOEXEC=1, EINTR=4) are the
 //   same on macOS and Linux, and errno() picks the right C accessor per target.
@@ -26,6 +29,11 @@ extern fn posix_spawn_file_actions_init(fa: *u8) -> i32;
 extern fn posix_spawn_file_actions_destroy(fa: *u8) -> i32;
 extern fn posix_spawn_file_actions_adddup2(fa: *u8, fd: i32, newfd: i32) -> i32;
 extern fn posix_spawn_file_actions_addclose(fa: *u8, fd: i32) -> i32;
+extern fn posix_spawnattr_init(attr: *u8) -> i32;
+extern fn posix_spawnattr_destroy(attr: *u8) -> i32;
+extern fn posix_spawnattr_setflags(attr: *u8, flags: i32) -> i32;
+extern fn posix_spawnattr_setsigmask(attr: *u8, mask: *u8) -> i32;
+extern fn sigemptyset(set: *u8) -> i32;
 extern fn malloc(size: u64) -> *u8;
 extern fn free(p: *u8);
 extern fn strerror(errnum: i32) -> *u8;
@@ -399,20 +407,39 @@ fn proc_spawn(path: str, args: list str, env: list str) -> (Proc, error) {
             fa_rc = r;
         }
 
+        // posix_spawnattr_t is 8 B on macOS and 336 B on Linux; sigset_t is
+        // 4 B and 128 B. 512 and 128 cover both.
+        let attr = malloc(u64(512));
+        let mask = malloc(u64(128));
+        let mut attr_rc = posix_spawnattr_init(attr);
+        if (attr_rc == i32(0)) {
+            let mut r2 = sigemptyset(mask);
+            r2 = r2 | posix_spawnattr_setsigmask(attr, mask);
+            r2 = r2 | posix_spawnattr_setflags(attr, i32(8)); // POSIX_SPAWN_SETSIGMASK
+            if (r2 != i32(0)) { fa_rc = r2; }
+        } else {
+            fa_rc = attr_rc;
+        }
+
         if (fa_rc == i32(0)) {
             let argv_c = malloc(u64((argc_total + 1) * 8));
             let envp_c = malloc(u64((envc_total + 1) * 8));
             proc_fill_cstr_array(argv_c, argv_list);
             proc_fill_cstr_array(envp_c, env);
             if (proc_has_slash(path)) {
-                spawn_rc = posix_spawn(&child_pid, path, fa, null, argv_c, envp_c);
+                spawn_rc = posix_spawn(&child_pid, path, fa, attr, argv_c, envp_c);
             } else {
-                spawn_rc = posix_spawnp(&child_pid, path, fa, null, argv_c, envp_c);
+                spawn_rc = posix_spawnp(&child_pid, path, fa, attr, argv_c, envp_c);
             }
             proc_free_cstr_array(argv_c, argc_total);
             proc_free_cstr_array(envp_c, envc_total);
         }
 
+        if (attr_rc == i32(0)) {
+            let _arc = posix_spawnattr_destroy(attr);
+        }
+        free(attr);
+        free(mask);
         let _drc = posix_spawn_file_actions_destroy(fa);
         free(fa);
     }

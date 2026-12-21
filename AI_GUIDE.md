@@ -304,7 +304,7 @@ Paths are relative to the importing file. There is one flat program; an
 imported function is called by its plain name unless you alias the import.
 
 Bundled libraries live in `lib/` (`json.simp`, `strings.simp`, `process.simp`,
-`poll.simp`, `http.simp`, `sqlite.simp`, `sodium.simp`, `bytes.simp`). `lib/http.simp` wraps libcurl in
+`poll.simp`, `signal.simp`, `http.simp`, `sqlite.simp`, `sodium.simp`, `bytes.simp`). `lib/http.simp` wraps libcurl in
 memory (`open_memstream`, flushed before reading) and requires `--link curl`;
 call `http_init()` once at startup. `lib/sqlite.simp` wraps libsqlite3 with
 opaque safe handles, no `sqlite3_exec` callbacks, length-preserving NUL-safe
@@ -320,7 +320,10 @@ keep NULs and exact byte lengths). `lib/poll.simp` (no extra `--link`) waits on
 several fds: `poll_fds(fds, timeout_ms) -> (list int, error)` gives revents per
 fd in order, and `poll_ready(rev)` is true for any bit (Linux signals EOF with
 POLLHUP alone, so never test only POLLIN). `proc_try_wait(pid) -> (bool, int,
-error)` in `lib/process.simp` reaps without blocking.
+error)` in `lib/process.simp` reaps without blocking. `lib/signal.simp`:
+`signal_hold(sigs)` blocks SIGTERM/SIGINT so they stay pending, and
+`signal_take(sigs) -> (int, error)` returns and consumes one (0 if none) from
+the main loop; there is no handler, so nothing runs in signal context.
 
 ### `unsafe` and C interop (only when explicitly required)
 ```simp

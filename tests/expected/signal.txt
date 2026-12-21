@@ -1,0 +1,5 @@
+still running after SIGTERM and SIGINT
+taken: 2 and 15, then 0
+child killed by SIGTERM: exit=143, quickly=true
+loop stopped on signal 15 after more than one round=true, killer exit=0
+clean exit

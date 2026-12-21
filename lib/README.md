@@ -56,6 +56,25 @@ and `cstr`).
   `(false, -1)` while the child runs, `(true, code)` once it has exited (and
   is reaped), with 128 + signal for a signaled child.
 
+- Children start with no signals blocked (`POSIX_SPAWN_SETSIGMASK`), even
+  when the parent holds some with `lib/signal.simp`.
+
+## signal.simp
+
+Works on macOS and Linux. Stop cleanly on SIGTERM or SIGINT without a signal
+handler, so nothing has to be async-signal-safe.
+
+- `signal_hold(sigs) -> error`: blocks the given signals for this process.
+  They no longer end it; they wait pending.
+- `signal_take(sigs) -> (int, error)`: the first pending signal of `sigs`,
+  consumed so it's reported once, or `0`. Call it from the main loop, for
+  example after each `poll_fds` timeout.
+- `signal_hup()`, `signal_int()`, `signal_term()`: 1, 2 and 15.
+
+`examples/signal.simp` holds SIGTERM and SIGINT, sends both to itself, kills a
+child with SIGTERM while they're held, and stops a poll loop on a SIGTERM
+sent by another process.
+
 ## poll.simp
 
 Works on macOS and Linux (the pollfd layout and the POLL* bits are the same
