@@ -41,6 +41,31 @@ fn main() -> int {
     good = check("sha256_abc", e_dig == ok && len(dig) == 32 &&
         hex_encode(dig) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") && good;
 
+    // Generic hash (BLAKE2b via crypto_generichash): unkeyed, keyed, sizes, refusals
+    let (gh_u, egh_u) = generichash("abc", "", 32);
+    good = check("generichash_unkeyed", egh_u == ok && len(gh_u) == 32 &&
+        hex_encode(gh_u) == "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319") && good;
+
+    let mut gh_key = "";
+    for (i in 0..32) { gh_key = gh_key + chr(i); }
+    let (gh_k, egh_k) = generichash("192.0.2.7", gh_key, 32);
+    let (gh_k2, egh_k2) = generichash("192.0.2.7", gh_key, 32);
+    let (gh_k16, egh_k16) = generichash("abc", gh_key, 16);
+    let (gh_e, egh_e) = generichash("", gh_key, 32);
+    good = check("generichash_keyed", egh_k == ok && len(gh_k) == 32 &&
+        hex_encode(gh_k) == "d5a922c2d2b64cb18e2c96f89a898393bedf66d44d452e7eca364cbd5e80c8e1" &&
+        egh_k2 == ok && ct_equal(gh_k, gh_k2)) && good;
+    good = check("generichash_empty_and_sizes", egh_e == ok &&
+        hex_encode(gh_e) == "4e51e7a913fc80137da52880fecca175bf81e117d5c68126dc2774033517ea0d" &&
+        egh_k16 == ok && len(gh_k16) == 16 &&
+        hex_encode(gh_k16) == "1a64be47e4729d951c302ee543f97cf3") && good;
+    let (_, egh1) = generichash("abc", "shortkey", 32);
+    let (_, egh2) = generichash("abc", gh_key, 15);
+    let (_, egh3) = generichash("abc", gh_key, 65);
+    let long_key = gh_key + gh_key + gh_key;
+    let (_, egh4) = generichash("abc", long_key, 32);
+    good = check("generichash_refused", egh1 != ok && egh2 != ok && egh3 != ok && egh4 != ok) && good;
+
     // Random bytes and constant-time equality
     let (r1, er1) = random_bytes(32);
     let (r2, er2) = random_bytes(32);

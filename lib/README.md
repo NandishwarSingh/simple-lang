@@ -133,7 +133,8 @@ See `examples/sqlite.simp`.
 ## sodium.simp
 
 libsodium bindings for sealed boxes, Ed25519 detached signatures, SHA-256,
-random bytes, constant-time equality, and hex encoding/decoding. Link with
+generic hash (keyed/unkeyed BLAKE2b), random bytes, constant-time equality, and
+hex encoding/decoding. Link with
 `--link sodium` (on macOS with Homebrew, pass `--libdir "$(brew --prefix
 libsodium)/lib"`):
 
@@ -155,8 +156,10 @@ with no raw pointers.
   pk, 64 B sk), `sign_detached(msg, sk) -> (str, error)` (64 B sig),
   `sign_verify_detached(sig, msg, pk) -> error`.
 - Hashing & helpers: `sha256(data) -> (str, error)` (32 B digest),
-  `random_bytes(n) -> (str, error)`, `ct_equal(a, b) -> bool`
-  (`sodium_memcmp`), `hex_encode(data) -> str`, `hex_decode(s) -> (str, error)`.
+  `generichash(data, key, out_len) -> (str, error)` (BLAKE2b; `out_len` 16..64,
+  `key` 16..64 raw bytes or `""` for unkeyed), `random_bytes(n) -> (str, error)`,
+  `ct_equal(a, b) -> bool` (`sodium_memcmp`), `hex_encode(data) -> str`,
+  `hex_decode(s) -> (str, error)`.
 
 See `examples/sodium.simp`.
 

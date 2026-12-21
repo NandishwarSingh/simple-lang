@@ -18,6 +18,7 @@
 //   crypto_box_seal:       pk = 32, sk = 32, overhead = 48
 //   crypto_sign (ed25519): pk = 32, sk = 64, sig = 64
 //   sha256:                digest = 32
+//   crypto_generichash:    out = 16..64, key = 16..64 (or empty for unkeyed)
 
 extern fn sodium_init() -> i32;
 extern fn sodium_memcmp(b1: str, b2: str, len: u64) -> i32;
@@ -29,6 +30,8 @@ extern fn crypto_sign_keypair(pk: *u8, sk: *u8) -> i32;
 extern fn crypto_sign_detached(sig: *u8, siglen: *u64, m: str, mlen: u64, sk: str) -> i32;
 extern fn crypto_sign_verify_detached(sig: str, m: str, mlen: u64, pk: str) -> i32;
 extern fn crypto_hash_sha256(out_buf: *u8, src: str, srclen: u64) -> i32;
+extern fn crypto_generichash(out_buf: *u8, out_len: u64, src: str, src_len: u64,
+                             key: str, key_len: u64) -> i32;
 extern fn malloc(size: u64) -> *u8;
 extern fn free(p: *u8);
 
@@ -360,5 +363,39 @@ fn sha256(data: str) -> (str, error) {
         free(buf);
     }
     if (rc != 0) { return "", fail("sodium: sha256 failed"); }
+    return out, ok;
+}
+
+// ---- Keyed / unkeyed generic hash (BLAKE2b) ----
+
+// Returns generichash(data) as `out_len` bytes (16..64). `key` is empty for
+// unkeyed hashing or 16..64 raw bytes for a keyed MAC-like hash (e.g. keyed
+// pseudonyms: same input under different random keys gives unrelated digests).
+fn generichash(data: str, key: str, out_len: int) -> (str, error) {
+    if (out_len < 16 || out_len > 64) {
+        return "", fail("sodium: generichash out_len must be 16..64");
+    }
+    let klen = len(key);
+    if (klen > 0 && klen < 16) {
+        return "", fail("sodium: generichash key must be 16..64 bytes (or empty for unkeyed)");
+    }
+    if (klen > 64) {
+        return "", fail("sodium: generichash key must be 16..64 bytes (or empty for unkeyed)");
+    }
+    let e_init = sodium_init_once();
+    if (e_init != ok) { return "", e_init; }
+    let mut out = "";
+    let mut rc = 1;
+    unsafe {
+        let buf = malloc(u64(out_len));
+        if (buf == null) { return "", fail("sodium: out of memory in generichash"); }
+        rc = int(crypto_generichash(buf, u64(out_len), data, u64(len(data)),
+                                    key, u64(klen)));
+        if (rc == 0) {
+            out = str_from(buf, out_len);
+        }
+        free(buf);
+    }
+    if (rc != 0) { return "", fail("sodium: generichash failed"); }
     return out, ok;
 }

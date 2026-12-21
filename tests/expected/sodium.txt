@@ -2,6 +2,10 @@ PASS init
 PASS hex_roundtrip
 PASS hex_invalid_refused
 PASS sha256_abc
+PASS generichash_unkeyed
+PASS generichash_keyed
+PASS generichash_empty_and_sizes
+PASS generichash_refused
 PASS random_bytes
 PASS ct_equal
 PASS box_keypair_sizes

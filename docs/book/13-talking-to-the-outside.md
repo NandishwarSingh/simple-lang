@@ -231,8 +231,9 @@ Text and blob columns are bound with their explicit length and read back via
 
 ## Cryptography with `lib/sodium.simp`
 
-For sealed boxes, Ed25519 detached signatures, SHA-256, random bytes, and
-constant-time equality without `unsafe` pointer code in the caller, import
+For sealed boxes, Ed25519 detached signatures, SHA-256, keyed or unkeyed
+generic hashing (`generichash`), random bytes, and constant-time equality
+without `unsafe` pointer code in the caller, import
 `lib/sodium.simp` and compile with `--link sodium` (plus `--libdir
 "$(brew --prefix libsodium)/lib"` on macOS with Homebrew):
 
