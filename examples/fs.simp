@@ -1,0 +1,57 @@
+// fs.simp: folders and paths with lib/fs.simp, inside a fresh temp folder.
+// Builds a nested tree, renames a file and a folder, gets errors (not
+// crashes) for missing paths and a file in the way, and checks remove_tree
+// removes a symlink without following it into the folder it points to.
+import "../lib/fs.simp";
+import "../lib/bytes.simp";
+
+extern fn symlink(target: str, link: str) -> i32;
+
+fn main() -> int {
+    let (root, et) = make_temp_dir("simple-fs-");
+    if (et != ok) { print("FAIL temp dir: " + et.msg); return 1; }
+
+    // Build a/b/c and put files in it.
+    let tree = root + "/tree";
+    print("mkdir_p a/b/c: " + str(mkdir_p(tree + "/a/b/c") == ok));
+    print("again (already there): " + str(mkdir_p(tree + "/a/b/c") == ok));
+    print("is_dir a/b: " + str(is_dir(tree + "/a/b")));
+    let w1 = write_file(tree + "/a/b/c/note.txt", "hello");
+    let w2 = write_file(tree + "/a/top.txt", "top");
+    print("files written: " + str(w1 == ok && w2 == ok));
+    print("path_exists note: " + str(path_exists(tree + "/a/b/c/note.txt")) +
+        ", is_dir note: " + str(is_dir(tree + "/a/b/c/note.txt")));
+
+    // A file in the way of mkdir_p is an error.
+    print("mkdir_p through a file refused: " + str(mkdir_p(tree + "/a/top.txt/x") != ok));
+
+    // Rename a file and a folder.
+    print("rename file: " + str(rename_path(tree + "/a/top.txt", tree + "/a/moved.txt") == ok));
+    print("old name gone, new name there: " + str(!path_exists(tree + "/a/top.txt") && path_exists(tree + "/a/moved.txt")));
+    print("rename folder: " + str(rename_path(tree + "/a/b", tree + "/a/bee") == ok));
+    let (data, re) = read_file(tree + "/a/bee/c/note.txt");
+    print("file inside the moved folder: " + str(re == ok && data == "hello"));
+
+    // Missing paths give errors.
+    print("remove_file missing: error=" + str(remove_file(tree + "/nope") != ok));
+    print("remove_tree missing: error=" + str(remove_tree(tree + "/nope") != ok));
+    print("rename missing: error=" + str(rename_path(tree + "/nope", tree + "/nope2") != ok));
+    print("remove_tree of / refused: " + str(remove_tree("/") != ok));
+
+    // A symlink inside the tree to a folder outside it.
+    let outside = root + "/outside";
+    let _m = mkdir_p(outside);
+    let _w = write_file(outside + "/keep.txt", "keep me");
+    let mut lrc = i32(-1);
+    unsafe { lrc = symlink(outside, tree + "/a/link"); }
+    print("symlink made: " + str(lrc == i32(0)) + ", is_symlink: " + str(is_symlink(tree + "/a/link")) +
+        ", plain folder is not: " + str(!is_symlink(tree + "/a")));
+
+    // remove_tree removes everything, the link as a link.
+    print("remove_tree tree: " + str(remove_tree(tree) == ok));
+    print("tree gone: " + str(!path_exists(tree)));
+    print("folder the link pointed to untouched: " + str(path_exists(outside + "/keep.txt")));
+
+    print("remove_tree root: " + str(remove_tree(root) == ok) + ", gone: " + str(!path_exists(root)));
+    return 0;
+}

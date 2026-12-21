@@ -1,0 +1,156 @@
+// fs.simp: folders and paths, with errors as values.
+//
+// mkdir_p, path_exists, is_dir, is_symlink, remove_file, remove_tree and
+// rename_path, over the C library. It avoids struct stat (laid out
+// differently on macOS and Linux): existence comes from access(2), "is a
+// folder" from opendir(3), and "is a symlink" from readlink(2).
+//
+// remove_tree never follows a symlink: a link inside the tree is removed as
+// a link, and the folder it points to is left alone.
+//
+// The errno values used (EEXIST 17, ENOENT 2, EINTR 4) are the same on macOS
+// and Linux.
+
+extern fn mkdir(path: str, mode: i32) -> i32;
+extern fn rmdir(path: str) -> i32;
+extern fn unlink(path: str) -> i32;
+extern fn rename(from: str, to: str) -> i32;
+extern fn access(path: str, mode: i32) -> i32;
+extern fn opendir(path: str) -> *u8;
+extern fn closedir(dir: *u8) -> i32;
+extern fn readlink(path: str, buf: *u8, size: u64) -> i64;
+extern fn malloc(size: u64) -> *u8;
+extern fn free(p: *u8);
+extern fn strerror(errnum: i32) -> *u8;
+
+fn fs_errno() -> int {
+    let mut e = 0;
+    unsafe { e = errno(); }
+    return e;
+}
+
+fn fs_fail(op: str, path: str, code: int) -> error {
+    let mut detail = "";
+    unsafe {
+        let p = strerror(i32(code));
+        if (p != null) { detail = cstr(p); }
+    }
+    return fail(op + " " + path + ": " + detail + " (errno=" + str(code) + ")");
+}
+
+// True if something exists at `path` (a broken symlink counts as not there).
+fn path_exists(path: str) -> bool {
+    if (len(path) == 0) { return false; }
+    let mut rc = i32(-1);
+    unsafe { rc = access(path, i32(0)); } // F_OK
+    return rc == i32(0);
+}
+
+// True if `path` is a folder we can open (symlinks to folders count).
+fn is_dir(path: str) -> bool {
+    if (len(path) == 0) { return false; }
+    let mut yes = false;
+    unsafe {
+        let d = opendir(path);
+        if (d != null) {
+            yes = true;
+            let _c = closedir(d);
+        }
+    }
+    return yes;
+}
+
+// True if `path` itself is a symbolic link (not followed).
+fn is_symlink(path: str) -> bool {
+    if (len(path) == 0) { return false; }
+    let mut n = i64(-1);
+    unsafe {
+        let buf = malloc(u64(8));
+        n = readlink(path, buf, u64(8));
+        free(buf);
+    }
+    return n >= i64(0);
+}
+
+// Make `path` and any missing parents, like mkdir -p. A folder that's
+// already there is fine; a file in the way is an error.
+fn mkdir_p(path: str) -> error {
+    if (len(path) == 0) { return fail("mkdir_p: empty path"); }
+    let n = len(path);
+    let mut i = 1;
+    while (i <= n) {
+        if (i == n || path[i] == '/') {
+            let part = substr(path, 0, i);
+            if (len(part) > 0 && !(len(part) == 1 && part[0] == '/')) {
+                let mut rc = i32(0);
+                unsafe { rc = mkdir(part, i32(493)); } // 0755
+                if (rc != i32(0)) {
+                    let e = fs_errno();
+                    if (e != 17 || !is_dir(part)) { // EEXIST is fine only for a folder
+                        return fs_fail("mkdir", part, e);
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return ok;
+}
+
+// Remove a file or a symlink (never a folder).
+fn remove_file(path: str) -> error {
+    let mut rc = i32(0);
+    unsafe { rc = unlink(path); }
+    if (rc != i32(0)) { return fs_fail("unlink", path, fs_errno()); }
+    return ok;
+}
+
+// Remove `path` and everything under it, like rm -rf, but a path that
+// isn't there is an error, and symlinks are removed without being followed.
+fn remove_tree(path: str) -> error {
+    if (len(path) == 0 || path == "/") { return fail("remove_tree: refusing " + path); }
+    if (is_symlink(path) || !is_dir(path)) {
+        if (!path_exists(path) && !is_symlink(path)) {
+            return fs_fail("remove_tree", path, 2);
+        }
+        return remove_file(path);
+    }
+    // Folders still to empty, depth first, with an explicit stack.
+    let mut stack = list str;
+    let mut order = list str; // folders in the order found; removed in reverse
+    push(stack, path);
+    while (len(stack) > 0) {
+        let dir = stack[len(stack) - 1];
+        let mut rest = list str;
+        for (k in 0..len(stack) - 1) { push(rest, stack[k]); }
+        stack = rest;
+        push(order, dir);
+        let (names, le) = list_dir(dir);
+        if (le != ok) { return le; }
+        for (i in 0..len(names)) {
+            let child = dir + "/" + names[i];
+            if (is_symlink(child) || !is_dir(child)) {
+                let re = remove_file(child);
+                if (re != ok) { return re; }
+            } else {
+                push(stack, child);
+            }
+        }
+    }
+    let mut j = len(order) - 1;
+    while (j >= 0) {
+        let mut rc = i32(0);
+        unsafe { rc = rmdir(order[j]); }
+        if (rc != i32(0)) { return fs_fail("rmdir", order[j], fs_errno()); }
+        j = j - 1;
+    }
+    return ok;
+}
+
+// Rename or move `from` to `to` (same file system; replaces a file at `to`).
+fn rename_path(from: str, to: str) -> error {
+    let mut rc = i32(0);
+    unsafe { rc = rename(from, to); }
+    if (rc != i32(0)) { return fs_fail("rename", from + " -> " + to, fs_errno()); }
+    return ok;
+}

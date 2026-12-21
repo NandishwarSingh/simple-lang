@@ -1,0 +1,19 @@
+mkdir_p a/b/c: true
+again (already there): true
+is_dir a/b: true
+files written: true
+path_exists note: true, is_dir note: false
+mkdir_p through a file refused: true
+rename file: true
+old name gone, new name there: true
+rename folder: true
+file inside the moved folder: true
+remove_file missing: error=true
+remove_tree missing: error=true
+rename missing: error=true
+remove_tree of / refused: true
+symlink made: true, is_symlink: true, plain folder is not: true
+remove_tree tree: true
+tree gone: true
+folder the link pointed to untouched: true
+remove_tree root: true, gone: true

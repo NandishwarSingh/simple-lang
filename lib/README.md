@@ -70,6 +70,23 @@ and `cstr`).
 - Children start with no signals blocked (`POSIX_SPAWN_SETSIGMASK`), even
   when the parent holds some with `lib/signal.simp`.
 
+## fs.simp
+
+Folders and paths on macOS and Linux, errors as values. It avoids `struct
+stat`, which is laid out differently on the two: existence comes from
+`access`, "is a folder" from `opendir`, "is a symlink" from `readlink`.
+
+- `mkdir_p(path) -> error`: makes the folder and missing parents; a folder
+  that's already there is fine, a file in the way is an error.
+- `path_exists(path)`, `is_dir(path)`, `is_symlink(path) -> bool`.
+- `remove_file(path) -> error`: a file or a symlink, never a folder.
+- `remove_tree(path) -> error`: like `rm -rf`, but a missing path is an
+  error, `/` is refused, and symlinks are removed as links, never followed.
+- `rename_path(from, to) -> error`: rename or move on one file system.
+
+`examples/fs.simp` builds, renames and removes a nested tree in a temp folder
+and checks a symlink inside it doesn't take `remove_tree` outside.
+
 ## mcp.simp
 
 An MCP server over stdio (JSON-RPC 2.0, one message per line), in safe Simple
