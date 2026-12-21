@@ -13,6 +13,8 @@ remove_tree missing: error=true
 rename missing: error=true
 remove_tree of / refused: true
 symlink made: true, is_symlink: true, plain folder is not: true
+real_path: no dots left true, same folder either way true, absolute true
+real_path of a missing path: error=true
 remove_tree tree: true
 tree gone: true
 folder the link pointed to untouched: true

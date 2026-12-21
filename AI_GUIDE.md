@@ -303,7 +303,7 @@ import "textkit/tally.simp" as freq;   // qualified: call freq.tally(...)
 Paths are relative to the importing file. There is one flat program; an
 imported function is called by its plain name unless you alias the import.
 
-`lib/fs.simp`: `mkdir_p`, `path_exists`, `is_dir`, `is_symlink`, `remove_file`,
+`lib/fs.simp`: `mkdir_p`, `path_exists`, `is_dir`, `is_symlink`, `real_path`, `remove_file`,
 `remove_tree` (never follows symlinks) and `rename_path`, errors as values.
 
 `lib/mcp.simp` is an MCP server over stdio: build tools with `mcp_tool`, loop

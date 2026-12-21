@@ -83,6 +83,8 @@ stat`, which is laid out differently on the two: existence comes from
 - `mkdir_p(path) -> error`: makes the folder and missing parents; a folder
   that's already there is fine, a file in the way is an error.
 - `path_exists(path)`, `is_dir(path)`, `is_symlink(path) -> bool`.
+- `real_path(path) -> (str, error)`: the absolute path with symlinks, `.` and
+  `..` resolved; the path must exist. On macOS `/tmp` resolves to `/private/tmp`.
 - `remove_file(path) -> error`: a file or a symlink, never a folder.
 - `remove_tree(path) -> error`: like `rm -rf`, but a missing path is an
   error, `/` is refused, and symlinks are removed as links, never followed.
