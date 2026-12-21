@@ -1,7 +1,7 @@
 // fs.simp: folders and paths, with errors as values.
 //
-// mkdir_p, path_exists, is_dir, is_symlink, real_path, remove_file,
-// remove_tree and rename_path, over the C library. It avoids struct stat (laid out
+// mkdir_p, path_exists, is_dir, is_symlink, real_path, change_dir,
+// remove_file, remove_tree and rename_path, over the C library. It avoids struct stat (laid out
 // differently on macOS and Linux): existence comes from access(2), "is a
 // folder" from opendir(3), and "is a symlink" from readlink(2).
 //
@@ -20,6 +20,7 @@ extern fn opendir(path: str) -> *u8;
 extern fn closedir(dir: *u8) -> i32;
 extern fn readlink(path: str, buf: *u8, size: u64) -> i64;
 extern fn realpath(path: str, resolved: *u8) -> *u8;
+extern fn chdir(path: str) -> i32;
 extern fn malloc(size: u64) -> *u8;
 extern fn free(p: *u8);
 extern fn strerror(errnum: i32) -> *u8;
@@ -90,6 +91,15 @@ fn real_path(path: str) -> (str, error) {
     }
     if (code != 0) { return "", fs_fail("realpath", path, code); }
     return out, ok;
+}
+
+// Make `path` this program's working folder (chdir). Children started
+// after it, and a program it proc_execs into, start there.
+fn change_dir(path: str) -> error {
+    let mut rc = i32(0);
+    unsafe { rc = chdir(path); }
+    if (rc != i32(0)) { return fs_fail("chdir", path, fs_errno()); }
+    return ok;
 }
 
 // Make `path` and any missing parents, like mkdir -p. A folder that's

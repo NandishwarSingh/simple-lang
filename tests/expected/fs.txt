@@ -15,6 +15,7 @@ remove_tree of / refused: true
 symlink made: true, is_symlink: true, plain folder is not: true
 real_path: no dots left true, same folder either way true, absolute true
 real_path of a missing path: error=true
+change_dir: ok true, relative read works true, cwd moved true, missing folder is an error true
 remove_tree tree: true
 tree gone: true
 folder the link pointed to untouched: true

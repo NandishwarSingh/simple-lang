@@ -58,6 +58,15 @@ fn main() -> int {
     let (_r4, re4) = real_path(tree + "/nope");
     print("real_path of a missing path: error=" + str(re4 != ok));
 
+    // change_dir moves this program; relative paths follow it.
+    let (before, _b) = cwd();
+    let cd1 = change_dir(tree + "/a/bee");
+    let (inside, _i) = read_file("c/note.txt");
+    let (here, _h) = cwd();
+    let cd2 = change_dir(before);
+    print("change_dir: ok " + str(cd1 == ok && cd2 == ok) + ", relative read works " + str(inside == "hello") +
+        ", cwd moved " + str(here == r2) + ", missing folder is an error " + str(change_dir(tree + "/nope") != ok));
+
     // remove_tree removes everything, the link as a link.
     print("remove_tree tree: " + str(remove_tree(tree) == ok));
     print("tree gone: " + str(!path_exists(tree)));

@@ -83,6 +83,8 @@ stat`, which is laid out differently on the two: existence comes from
 - `mkdir_p(path) -> error`: makes the folder and missing parents; a folder
   that's already there is fine, a file in the way is an error.
 - `path_exists(path)`, `is_dir(path)`, `is_symlink(path) -> bool`.
+- `change_dir(path) -> error`: makes `path` the working folder (chdir); children
+  and a program it `proc_exec`s into start there.
 - `real_path(path) -> (str, error)`: the absolute path with symlinks, `.` and
   `..` resolved; the path must exist. On macOS `/tmp` resolves to `/private/tmp`.
 - `remove_file(path) -> error`: a file or a symlink, never a folder.
