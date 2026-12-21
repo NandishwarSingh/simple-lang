@@ -1,0 +1,47 @@
+// proc_exec.simp: replace this program with another one, keeping the pid.
+// The program runs a copy of itself as a child; the child calls proc_exec
+// to become /bin/sh with an environment of exactly one variable, and the
+// shell checks its pid is the child's. A failed exec returns an error.
+import "../lib/process.simp";
+import "../lib/strings.simp";
+
+extern fn getpid() -> i32;
+
+fn main() -> int {
+    if (argc() > 1 && arg(1) == "child") {
+        let mut me = i32(0);
+        unsafe { me = getpid(); }
+        let mut a = list str;
+        push(a, "-c");
+        push(a, "echo GREETING=$GREETING HOME=${HOME:-unset}; [ $$ -eq $1 ] && echo same pid");
+        push(a, "sh");
+        push(a, str(int(me)));
+        let mut env = list str;
+        push(env, "GREETING=hello");
+        let e = proc_exec("/bin/sh", a, env);
+        print("FAIL exec returned: " + e.msg);
+        return 1;
+    }
+    let bad = proc_exec("/no/such/program", list str, list str);
+    print("missing program gives an error: " + str(bad != ok));
+
+    let mut ca = list str;
+    push(ca, "child");
+    let (p, e) = proc_spawn(arg(0), ca, list str);
+    if (e != ok) { print("FAIL spawn: " + e.msg); return 1; }
+    let _a = fd_close(p.stdin);
+    let _b = fd_close(p.cdp_in);
+    let _c = fd_close(p.cdp_out);
+    let mut out = "";
+    while (true) {
+        let (chunk, re) = fd_read(p.stdout, 4096);
+        if (re != ok || len(chunk) == 0) { break; }
+        out = out + chunk;
+    }
+    let _d = fd_close(p.stdout);
+    let (code, we) = proc_wait(p.pid);
+    if (we != ok) { print("FAIL wait"); return 1; }
+    print("child after exec said: " + str_trim(out));
+    print("child exit: " + str(code));
+    return 0;
+}

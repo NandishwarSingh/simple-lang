@@ -1,0 +1,4 @@
+missing program gives an error: true
+child after exec said: GREETING=hello HOME=unset
+same pid
+child exit: 0

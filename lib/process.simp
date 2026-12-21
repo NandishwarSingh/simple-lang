@@ -23,6 +23,7 @@ extern fn read(fd: i32, buf: *u8, count: u64) -> i64;
 extern fn write(fd: i32, buf: *u8, count: u64) -> i64;
 extern fn waitpid(pid: i32, status: *i32, options: i32) -> i32;
 extern fn kill(pid: i32, sig: i32) -> i32;
+extern fn execve(path: str, argv: *u8, envp: *u8) -> i32;
 extern fn posix_spawn(pid: *i32, path: str, fa: *u8, attr: *u8, argv: *u8, envp: *u8) -> i32;
 extern fn posix_spawnp(pid: *i32, file: str, fa: *u8, attr: *u8, argv: *u8, envp: *u8) -> i32;
 extern fn posix_spawn_file_actions_init(fa: *u8) -> i32;
@@ -341,6 +342,34 @@ fn proc_try_wait(pid: int) -> (bool, int, error) {
         return true, 128 + term_sig, ok;
     }
     return false, -1, ok;
+}
+
+// Replace this program with `path`, run with `args` and exactly `env`
+// ("KEY=value" entries; nothing is inherited). It keeps this process's pid,
+// stdin, stdout, stderr and terminal, so it suits a wrapper that sets
+// things up and then hands over, like an interactive login. It only returns
+// if the exec failed; fds 0, 1 and 2 are the only ones kept open, since
+// every fd lib/process.simp opens is close-on-exec.
+fn proc_exec(path: str, args: list str, env: list str) -> error {
+    let mut argv_list = list str;
+    push(argv_list, path);
+    for (i in 0..len(args)) {
+        push(argv_list, args[i]);
+    }
+    let argc_total = len(argv_list);
+    let envc_total = len(env);
+    let mut err_code = 0;
+    unsafe {
+        let argv_c = malloc(u64((argc_total + 1) * 8));
+        let envp_c = malloc(u64((envc_total + 1) * 8));
+        proc_fill_cstr_array(argv_c, argv_list);
+        proc_fill_cstr_array(envp_c, env);
+        let _r = execve(path, argv_c, envp_c);
+        err_code = proc_errno();
+        proc_free_cstr_array(argv_c, argc_total);
+        proc_free_cstr_array(envp_c, envc_total);
+    }
+    return proc_err_str("execve(" + path + ")", err_code);
 }
 
 // Send `signal` to the process group led by `pid` (a child started with

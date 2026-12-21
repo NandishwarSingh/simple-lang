@@ -64,6 +64,10 @@ and `cstr`).
   `ProcOpts` from `proc_opts()`. `opts.stderr_pipe = true` gives the child's fd 2
   its own pipe, read from `Proc.stderr` (`-1` otherwise). `opts.new_group = true`
   starts the child in a new process group whose id is its pid.
+- `proc_exec(path, args, env) -> error`: replaces this program with `path`
+  (`execve`), keeping the pid, stdin, stdout, stderr and terminal, with exactly
+  `env`. For a wrapper that sets things up and hands over, like an interactive
+  login. It returns only if the exec failed.
 - `proc_kill_group(pid, signal) -> error`: signals the whole group of a child
   started with `new_group`, so a shell, test run or build it started stops too.
   `proc_kill` signals only the one process; the rest keep running.
