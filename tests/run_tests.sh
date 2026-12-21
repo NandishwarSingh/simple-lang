@@ -8,7 +8,7 @@ for f in examples/*.simp; do
     # plasma needs SDL2 linked and opens a window — tools/build_plasma.sh
     case "$base" in plasma|raytracer|raytracer_pure) continue ;; esac
     extra=""
-    case "$base" in http) extra="--link curl" ;; esac
+    case "$base" in http) extra="--link curl" ;; sqlite) extra="--link sqlite3" ;; esac
     if ! ./simplec "$f" $extra -o "build/$base" >/dev/null; then
         echo "FAIL $base (compile error)"
         fail=1

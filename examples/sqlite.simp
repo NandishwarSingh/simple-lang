@@ -1,0 +1,135 @@
+// sqlite.simp: lib/sqlite.simp end-to-end test and example.
+// Compile: simplec examples/sqlite.simp --link sqlite3 -o build/sqlite
+// Covers: db_open(":memory:"), db_exec (multi-statement schema, no sqlite3_exec),
+// prepared inserts with bind_int / bind_text (including embedded NUL) /
+// bind_blob (binary bytes with NUL and 0xff) / bind_null, select with
+// column_int / column_text / column_blob / column_is_null, constraint failure
+// carrying SQLite's error message, rolled-back transaction, and clean close.
+
+import "../lib/sqlite.simp";
+import "../lib/strings.simp";
+
+fn check(name: str, cond: bool) -> bool {
+    if (cond) {
+        print("PASS " + name);
+    } else {
+        print("FAIL " + name);
+    }
+    return cond;
+}
+
+fn main() -> int {
+    let mut good = true;
+
+    let (db, e_open) = db_open(":memory:");
+    good = check("open", e_open == ok) && good;
+    if (e_open != ok) { return 1; }
+
+    let schema = "-- schema with comments and semicolon in string\n" +
+        "CREATE TABLE items (" +
+        "  id INTEGER PRIMARY KEY," +
+        "  label TEXT NOT NULL UNIQUE," +
+        "  note TEXT," +
+        "  data BLOB" +
+        ");\n" +
+        "CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT DEFAULT 'a;b');";
+    let e_exec = db_exec(db, schema);
+    good = check("create_schema", e_exec == ok) && good;
+
+    // Insert with binds: embedded NUL in text, binary blob with NUL + 0xff, and NULL.
+    let nul_text = "alpha" + chr(0) + "omega";
+    let bin_blob = chr(0) + chr(1) + chr(127) + chr(255) + "ok";
+
+    let (ins, e_prep) = db_prepare(db, "INSERT INTO items(id, label, note, data) VALUES (?, ?, ?, ?);");
+    good = check("prepare_insert", e_prep == ok) && good;
+
+    let e_b1 = bind_int(ins, 1, 1);
+    let e_b2 = bind_text(ins, 2, nul_text);
+    let e_b3 = bind_null(ins, 3);
+    let e_b4 = bind_blob(ins, 4, bin_blob);
+    let (rc1, e_s1) = step(ins);
+    good = check("insert_row1", e_b1 == ok && e_b2 == ok && e_b3 == ok && e_b4 == ok &&
+        e_s1 == ok && rc1 == sqlite_step_done()) && good;
+
+    // Second row reusing statement via reset + clear_bindings.
+    let e_rst = reset(ins);
+    let e_clr = clear_bindings(ins);
+    let e_c1 = bind_int(ins, 1, 2);
+    let e_c2 = bind_text(ins, 2, "plain");
+    let e_c3 = bind_text(ins, 3, "hello");
+    let e_c4 = bind_blob(ins, 4, "");
+    let (rc2, e_s2) = step(ins);
+    good = check("insert_row2", e_rst == ok && e_clr == ok && e_c1 == ok && e_c2 == ok &&
+        e_c3 == ok && e_c4 == ok && e_s2 == ok && rc2 == sqlite_step_done()) && good;
+
+    let e_fin_ins = finalize(ins);
+    good = check("finalize_insert", e_fin_ins == ok) && good;
+
+    // Select and verify exact bytes (including embedded NUL in text and blob).
+    let (sel, e_selp) = db_prepare(db, "SELECT id, label, note, data FROM items ORDER BY id;");
+    good = check("prepare_select", e_selp == ok) && good;
+
+    let (sr1, se1) = step(sel);
+    let r1_ok = se1 == ok && sr1 == sqlite_step_row() &&
+        column_int(sel, 0) == 1 &&
+        column_text(sel, 1) == nul_text &&
+        len(column_text(sel, 1)) == len(nul_text) &&
+        column_is_null(sel, 2) &&
+        !column_is_null(sel, 3) &&
+        column_blob(sel, 3) == bin_blob &&
+        len(column_blob(sel, 3)) == len(bin_blob);
+    good = check("select_row1_nul_and_blob", r1_ok) && good;
+
+    let (sr2, se2) = step(sel);
+    let r2_ok = se2 == ok && sr2 == sqlite_step_row() &&
+        column_int(sel, 0) == 2 &&
+        column_text(sel, 1) == "plain" &&
+        !column_is_null(sel, 2) &&
+        column_text(sel, 2) == "hello" &&
+        column_blob(sel, 3) == "";
+    good = check("select_row2", r2_ok) && good;
+
+    let (sr3, se3) = step(sel);
+    good = check("select_done", se3 == ok && sr3 == sqlite_step_done()) && good;
+    let e_fin_sel = finalize(sel);
+    good = check("finalize_select", e_fin_sel == ok) && good;
+
+    // Failing UNIQUE constraint must return error carrying SQLite's message.
+    let e_dup = db_exec(db, "INSERT INTO items(id, label) VALUES (3, 'plain');");
+    good = check("constraint_fails_with_msg",
+        e_dup != ok && str_contains(str_to_lower(e_dup.msg), "unique constraint")) && good;
+
+    // Transaction: insert inside tx, rollback, verify row is gone.
+    let (tx, e_tx) = db_tx(db);
+    good = check("tx_begin", e_tx == ok && tx.active) && good;
+    let e_tx_ins = db_exec(db, "INSERT INTO items(id, label) VALUES (99, 'temp');");
+    let e_rb = db_tx_rollback(tx);
+    good = check("tx_rollback", e_tx_ins == ok && e_rb == ok) && good;
+
+    // Verify committed tx persists too.
+    let (tx2, e_tx2) = db_tx(db);
+    let e_tx2_ins = db_exec(db, "INSERT INTO meta(k, v) VALUES ('ver', '1');");
+    let e_cm = db_tx_commit(tx2);
+    good = check("tx_commit", e_tx2 == ok && e_tx2_ins == ok && e_cm == ok) && good;
+
+    let (cnt_st, e_cntp) = db_prepare(db, "SELECT count(*) FROM items;");
+    let (cr, ce) = step(cnt_st);
+    let count_items = column_int(cnt_st, 0);
+    let _cf = finalize(cnt_st);
+    good = check("rollback_removed_row", e_cntp == ok && ce == ok && cr == sqlite_step_row() && count_items == 2) && good;
+
+    let (m_st, e_mp) = db_prepare(db, "SELECT v FROM meta WHERE k = 'ver';");
+    let (mr, me) = step(m_st);
+    let m_val = column_text(m_st, 0);
+    let _mf = finalize(m_st);
+    good = check("commit_kept_row", e_mp == ok && me == ok && mr == sqlite_step_row() && m_val == "1") && good;
+
+    let e_close = db_close(db);
+    good = check("close", e_close == ok) && good;
+
+    if (good) {
+        print("SQLITE OK");
+        return 0;
+    }
+    return 1;
+}

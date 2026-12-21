@@ -97,3 +97,35 @@ Works on macOS and Linux using ABI-stable libcurl option numbers.
   sizes are guaranteed up to date (never before flush/close).
 
 See `examples/http.simp`.
+
+## sqlite.simp
+
+SQLite3 client library without `sqlite3_exec` callbacks. Link with
+`--link sqlite3`:
+
+```sh
+simplec program.simp --link sqlite3 -o program
+```
+
+Handles (`Db`, `Stmt`, `DbTx`) hold opaque integers, so callers stay in safe
+Simple without raw pointers.
+
+- `db_open(path) -> (Db, error)` and `db_close(db) -> error`: opens/closes a
+  database (`":memory:"` supported). On open failure, reads `sqlite3_errmsg`
+  and closes any allocated handle before returning the error.
+- `db_exec(db, sql) -> error`: splits multi-statement SQL on `;` outside quotes
+  and comments and runs each statement via `sqlite3_prepare_v2` /
+  `sqlite3_step` / `sqlite3_finalize` (draining any rows, e.g. `PRAGMA
+  journal_mode=WAL`). `sqlite3_exec` is never called or declared.
+- Prepared statements: `db_prepare(db, sql) -> (Stmt, error)`, 1-based
+  `bind_int`, `bind_text`, `bind_blob`, `bind_null`, `step(st) -> (int, error)`
+  (returning `sqlite_step_row()` = `100`, `sqlite_step_done()` = `101`, or an
+  error carrying SQLite's message), `reset`, `clear_bindings`,
+  `column_is_null`, `column_int`, `column_text`, `column_blob`, `finalize`.
+  Text and blobs are bound with explicit length + `SQLITE_TRANSIENT` and read
+  with `sqlite3_column_bytes()` + `str_from()`, so embedded NUL bytes survive.
+- Helpers: `db_busy_timeout`, `db_last_insert_rowid`, `db_changes`, `db_errmsg`.
+- Transactions: `db_tx(db) -> (DbTx, error)`, `db_tx_commit(tx) -> error`,
+  `db_tx_rollback(tx) -> error`.
+
+See `examples/sqlite.simp`.

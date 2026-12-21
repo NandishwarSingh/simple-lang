@@ -327,7 +327,10 @@ Libraries that wrap a system C library require passing `--link <lib>` when
 compiling — for example, `lib/http.simp` wraps libcurl (in-memory via
 `open_memstream`, read only after `fflush`/`fclose`, `curl_global_init` once
 via `http_init()`, `https_only` unless `127.0.0.1`, `follow_redirects` off by
-default, streaming `max_body_bytes` cap) and requires `--link curl`.
+default, streaming `max_body_bytes` cap) and requires `--link curl`; and
+`lib/sqlite.simp` wraps libsqlite3 (no `sqlite3_exec` callbacks, opaque safe
+handles, `SQLITE_TRANSIENT` + explicit byte lengths so embedded NULs survive,
+`db_tx` transactions) and requires `--link sqlite3`.
 
 ### Built-ins
 

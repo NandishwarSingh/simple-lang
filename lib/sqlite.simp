@@ -1,0 +1,582 @@
+// sqlite.simp: SQLite3 client library for Simple (no sqlite3_exec callbacks).
+//
+// Requires linking with libsqlite3:
+//   simplec your_program.simp --link sqlite3 -o your_program
+//
+// Safe handle model: Db, Stmt, and DbTx carry opaque integer handles so callers
+// never need `unsafe` or raw pointers. Every SQLite return code is checked and
+// errors carry sqlite3_errmsg(db). Text and blob values are bound with their
+// explicit byte length and SQLITE_TRANSIENT, and read back with
+// sqlite3_column_bytes() + str_from(), so embedded NUL bytes survive intact.
+//
+// Statement-less execution (db_exec) splits SQL scripts on ';' outside quotes
+// and comments and runs each statement through sqlite3_prepare_v2 +
+// sqlite3_step + sqlite3_finalize. sqlite3_exec is never called or declared.
+//
+// Quick example:
+//   let (db, e) = db_open(":memory:");
+//   let e2 = db_exec(db, "CREATE TABLE t(id INTEGER PRIMARY KEY, body TEXT);");
+//   let (st, e3) = db_prepare(db, "INSERT INTO t(id, body) VALUES (?, ?);");
+//   let _ = bind_int(st, 1, 1);
+//   let _ = bind_text(st, 2, "a" + chr(0) + "b");
+//   let (rc, e4) = step(st);   // rc == sqlite_step_done()
+//   let _ = finalize(st);
+//   let _ = db_close(db);
+
+extern fn sqlite3_open(filename: str, ppDb: **u8) -> i32;
+extern fn sqlite3_close(db: *u8) -> i32;
+extern fn sqlite3_errmsg(db: *u8) -> *u8;
+extern fn sqlite3_busy_timeout(db: *u8, ms: i32) -> i32;
+extern fn sqlite3_prepare_v2(db: *u8, zSql: str, nByte: i32, ppStmt: **u8, pzTail: **u8) -> i32;
+extern fn sqlite3_bind_int64(stmt: *u8, idx: i32, value: int) -> i32;
+extern fn sqlite3_bind_text(stmt: *u8, idx: i32, value: str, n: i32, destructor: *u8) -> i32;
+extern fn sqlite3_bind_blob(stmt: *u8, idx: i32, value: str, n: i32, destructor: *u8) -> i32;
+extern fn sqlite3_bind_null(stmt: *u8, idx: i32) -> i32;
+extern fn sqlite3_step(stmt: *u8) -> i32;
+extern fn sqlite3_reset(stmt: *u8) -> i32;
+extern fn sqlite3_clear_bindings(stmt: *u8) -> i32;
+extern fn sqlite3_finalize(stmt: *u8) -> i32;
+extern fn sqlite3_column_type(stmt: *u8, col: i32) -> i32;
+extern fn sqlite3_column_int64(stmt: *u8, col: i32) -> int;
+extern fn sqlite3_column_text(stmt: *u8, col: i32) -> *u8;
+extern fn sqlite3_column_blob(stmt: *u8, col: i32) -> *u8;
+extern fn sqlite3_column_bytes(stmt: *u8, col: i32) -> i32;
+extern fn sqlite3_last_insert_rowid(db: *u8) -> int;
+extern fn sqlite3_changes(db: *u8) -> i32;
+
+struct Db {
+    handle: int,
+}
+
+struct Stmt {
+    db: Db,
+    handle: int,
+}
+
+struct DbTx {
+    db: Db,
+    active: bool,
+}
+
+// Step return codes (Simple has no module-level consts).
+fn sqlite_step_row() -> int { return 100; }   // SQLITE_ROW
+fn sqlite_step_done() -> int { return 101; }  // SQLITE_DONE
+
+// Internal pointer <-> int conversion (no raw pointer casts or heap allocs).
+fn sqlite_int_to_ptr(val: int, out_p: **u8) {
+    unsafe {
+        let pi: *u64 = out_p;
+        *pi = u64(val);
+    }
+}
+
+fn sqlite_ptr_to_int(p: *u8) -> int {
+    let mut v = u64(0);
+    unsafe {
+        let mut holder: *u8 = p;
+        let pi: *u64 = &holder;
+        v = *pi;
+    }
+    return int(v);
+}
+
+fn sqlite_db_ptr(db: Db, out_p: **u8) {
+    sqlite_int_to_ptr(db.handle, out_p);
+}
+
+fn sqlite_stmt_ptr(st: Stmt, out_p: **u8) {
+    sqlite_int_to_ptr(st.handle, out_p);
+}
+
+fn sqlite_errmsg_ptr(dbp: *u8, rc: i32) -> str {
+    let mut msg = "";
+    unsafe {
+        if (dbp != null) {
+            let p = sqlite3_errmsg(dbp);
+            if (p != null) {
+                msg = cstr(p);
+            }
+        }
+    }
+    if (len(msg) > 0) {
+        return msg;
+    }
+    return "sqlite error code " + str(int(rc));
+}
+
+fn db_errmsg(db: Db) -> str {
+    if (db.handle == 0) {
+        return "database is closed";
+    }
+    let mut msg = "";
+    unsafe {
+        let mut dbp: *u8 = null;
+        sqlite_db_ptr(db, &dbp);
+        let p = sqlite3_errmsg(dbp);
+        if (p != null) {
+            msg = cstr(p);
+        }
+    }
+    return msg;
+}
+
+// ---- database lifecycle ----
+
+fn db_open(path: str) -> (Db, error) {
+    let mut out_handle = 0;
+    let mut err_out = ok;
+    unsafe {
+        let mut dbp: *u8 = null;
+        let rc = sqlite3_open(path, &dbp);
+        if (int(rc) != 0) {
+            let msg = sqlite_errmsg_ptr(dbp, rc);
+            if (dbp != null) {
+                let _c = sqlite3_close(dbp);
+            }
+            err_out = fail("sqlite open " + path + ": " + msg);
+        } else if (dbp == null) {
+            err_out = fail("sqlite open " + path + ": returned null handle");
+        } else {
+            out_handle = sqlite_ptr_to_int(dbp);
+        }
+    }
+    if (err_out != ok) {
+        return Db { handle: 0 }, err_out;
+    }
+    return Db { handle: out_handle }, ok;
+}
+
+fn db_close(db: Db) -> error {
+    if (db.handle == 0) {
+        return ok;
+    }
+    let mut err_out = ok;
+    unsafe {
+        let mut dbp: *u8 = null;
+        sqlite_db_ptr(db, &dbp);
+        let rc = sqlite3_close(dbp);
+        if (int(rc) != 0) {
+            err_out = fail("sqlite close: " + sqlite_errmsg_ptr(dbp, rc));
+        }
+    }
+    return err_out;
+}
+
+fn db_busy_timeout(db: Db, ms: int) -> error {
+    if (db.handle == 0) {
+        return fail("sqlite busy_timeout: database is closed");
+    }
+    let mut err_out = ok;
+    unsafe {
+        let mut dbp: *u8 = null;
+        sqlite_db_ptr(db, &dbp);
+        let rc = sqlite3_busy_timeout(dbp, i32(ms));
+        if (int(rc) != 0) {
+            err_out = fail("sqlite busy_timeout: " + sqlite_errmsg_ptr(dbp, rc));
+        }
+    }
+    return err_out;
+}
+
+fn db_last_insert_rowid(db: Db) -> int {
+    if (db.handle == 0) {
+        return 0;
+    }
+    let mut rowid = 0;
+    unsafe {
+        let mut dbp: *u8 = null;
+        sqlite_db_ptr(db, &dbp);
+        rowid = sqlite3_last_insert_rowid(dbp);
+    }
+    return rowid;
+}
+
+fn db_changes(db: Db) -> int {
+    if (db.handle == 0) {
+        return 0;
+    }
+    let mut n = 0;
+    unsafe {
+        let mut dbp: *u8 = null;
+        sqlite_db_ptr(db, &dbp);
+        n = int(sqlite3_changes(dbp));
+    }
+    return n;
+}
+
+// ---- prepared statements ----
+
+fn db_prepare(db: Db, sql: str) -> (Stmt, error) {
+    let empty = Stmt { db: db, handle: 0 };
+    if (db.handle == 0) {
+        return empty, fail("sqlite prepare: database is closed");
+    }
+    let mut out_handle = 0;
+    let mut err_out = ok;
+    unsafe {
+        let mut dbp: *u8 = null;
+        sqlite_db_ptr(db, &dbp);
+        let mut sp: *u8 = null;
+        let rc = sqlite3_prepare_v2(dbp, sql, i32(len(sql)), &sp, null);
+        if (int(rc) != 0) {
+            err_out = fail("sqlite prepare: " + sqlite_errmsg_ptr(dbp, rc));
+        } else if (sp == null) {
+            err_out = fail("sqlite prepare: empty SQL statement");
+        } else {
+            out_handle = sqlite_ptr_to_int(sp);
+        }
+    }
+    if (err_out != ok) {
+        return empty, err_out;
+    }
+    return Stmt { db: db, handle: out_handle }, ok;
+}
+
+fn bind_int(st: Stmt, idx: int, val: int) -> error {
+    if (st.handle == 0 || st.db.handle == 0) {
+        return fail("sqlite bind_int: statement is not open");
+    }
+    let mut err_out = ok;
+    unsafe {
+        let mut dbp: *u8 = null;
+        let mut sp: *u8 = null;
+        sqlite_db_ptr(st.db, &dbp);
+        sqlite_stmt_ptr(st, &sp);
+        let rc = sqlite3_bind_int64(sp, i32(idx), val);
+        if (int(rc) != 0) {
+            err_out = fail("sqlite bind_int: " + sqlite_errmsg_ptr(dbp, rc));
+        }
+    }
+    return err_out;
+}
+
+fn bind_text(st: Stmt, idx: int, val: str) -> error {
+    if (st.handle == 0 || st.db.handle == 0) {
+        return fail("sqlite bind_text: statement is not open");
+    }
+    let mut err_out = ok;
+    unsafe {
+        let mut dbp: *u8 = null;
+        let mut sp: *u8 = null;
+        let mut transient: *u8 = null;
+        sqlite_db_ptr(st.db, &dbp);
+        sqlite_stmt_ptr(st, &sp);
+        sqlite_int_to_ptr(-1, &transient); // SQLITE_TRANSIENT: copy bytes immediately
+        let rc = sqlite3_bind_text(sp, i32(idx), val, i32(len(val)), transient);
+        if (int(rc) != 0) {
+            err_out = fail("sqlite bind_text: " + sqlite_errmsg_ptr(dbp, rc));
+        }
+    }
+    return err_out;
+}
+
+fn bind_blob(st: Stmt, idx: int, val: str) -> error {
+    if (st.handle == 0 || st.db.handle == 0) {
+        return fail("sqlite bind_blob: statement is not open");
+    }
+    let mut err_out = ok;
+    unsafe {
+        let mut dbp: *u8 = null;
+        let mut sp: *u8 = null;
+        let mut transient: *u8 = null;
+        sqlite_db_ptr(st.db, &dbp);
+        sqlite_stmt_ptr(st, &sp);
+        sqlite_int_to_ptr(-1, &transient); // SQLITE_TRANSIENT: copy bytes immediately
+        let rc = sqlite3_bind_blob(sp, i32(idx), val, i32(len(val)), transient);
+        if (int(rc) != 0) {
+            err_out = fail("sqlite bind_blob: " + sqlite_errmsg_ptr(dbp, rc));
+        }
+    }
+    return err_out;
+}
+
+fn bind_null(st: Stmt, idx: int) -> error {
+    if (st.handle == 0 || st.db.handle == 0) {
+        return fail("sqlite bind_null: statement is not open");
+    }
+    let mut err_out = ok;
+    unsafe {
+        let mut dbp: *u8 = null;
+        let mut sp: *u8 = null;
+        sqlite_db_ptr(st.db, &dbp);
+        sqlite_stmt_ptr(st, &sp);
+        let rc = sqlite3_bind_null(sp, i32(idx));
+        if (int(rc) != 0) {
+            err_out = fail("sqlite bind_null: " + sqlite_errmsg_ptr(dbp, rc));
+        }
+    }
+    return err_out;
+}
+
+// Returns (sqlite_step_row(), ok), (sqlite_step_done(), ok), or (rc, fail(msg)).
+fn step(st: Stmt) -> (int, error) {
+    if (st.handle == 0 || st.db.handle == 0) {
+        return 0, fail("sqlite step: statement is not open");
+    }
+    let mut code = 0;
+    let mut err_out = ok;
+    unsafe {
+        let mut dbp: *u8 = null;
+        let mut sp: *u8 = null;
+        sqlite_db_ptr(st.db, &dbp);
+        sqlite_stmt_ptr(st, &sp);
+        let rc = sqlite3_step(sp);
+        code = int(rc);
+        if (code != 100 && code != 101) {
+            err_out = fail("sqlite step: " + sqlite_errmsg_ptr(dbp, rc));
+        }
+    }
+    return code, err_out;
+}
+
+fn reset(st: Stmt) -> error {
+    if (st.handle == 0 || st.db.handle == 0) {
+        return fail("sqlite reset: statement is not open");
+    }
+    let mut err_out = ok;
+    unsafe {
+        let mut dbp: *u8 = null;
+        let mut sp: *u8 = null;
+        sqlite_db_ptr(st.db, &dbp);
+        sqlite_stmt_ptr(st, &sp);
+        let rc = sqlite3_reset(sp);
+        if (int(rc) != 0) {
+            err_out = fail("sqlite reset: " + sqlite_errmsg_ptr(dbp, rc));
+        }
+    }
+    return err_out;
+}
+
+fn clear_bindings(st: Stmt) -> error {
+    if (st.handle == 0 || st.db.handle == 0) {
+        return fail("sqlite clear_bindings: statement is not open");
+    }
+    let mut err_out = ok;
+    unsafe {
+        let mut dbp: *u8 = null;
+        let mut sp: *u8 = null;
+        sqlite_db_ptr(st.db, &dbp);
+        sqlite_stmt_ptr(st, &sp);
+        let rc = sqlite3_clear_bindings(sp);
+        if (int(rc) != 0) {
+            err_out = fail("sqlite clear_bindings: " + sqlite_errmsg_ptr(dbp, rc));
+        }
+    }
+    return err_out;
+}
+
+fn column_is_null(st: Stmt, col: int) -> bool {
+    if (st.handle == 0) {
+        return true;
+    }
+    let mut is_null = false;
+    unsafe {
+        let mut sp: *u8 = null;
+        sqlite_stmt_ptr(st, &sp);
+        let t = sqlite3_column_type(sp, i32(col));
+        is_null = int(t) == 5; // SQLITE_NULL
+    }
+    return is_null;
+}
+
+fn column_int(st: Stmt, col: int) -> int {
+    if (st.handle == 0) {
+        return 0;
+    }
+    let mut v = 0;
+    unsafe {
+        let mut sp: *u8 = null;
+        sqlite_stmt_ptr(st, &sp);
+        v = sqlite3_column_int64(sp, i32(col));
+    }
+    return v;
+}
+
+// Always calls sqlite3_column_text before sqlite3_column_bytes (SQLite rule)
+// and copies with str_from so embedded NUL bytes survive.
+fn column_text(st: Stmt, col: int) -> str {
+    if (st.handle == 0) {
+        return "";
+    }
+    let mut out = "";
+    unsafe {
+        let mut sp: *u8 = null;
+        sqlite_stmt_ptr(st, &sp);
+        let p = sqlite3_column_text(sp, i32(col));
+        if (p != null) {
+            let n = int(sqlite3_column_bytes(sp, i32(col)));
+            if (n > 0) {
+                out = str_from(p, n);
+            }
+        }
+    }
+    return out;
+}
+
+fn column_blob(st: Stmt, col: int) -> str {
+    if (st.handle == 0) {
+        return "";
+    }
+    let mut out = "";
+    unsafe {
+        let mut sp: *u8 = null;
+        sqlite_stmt_ptr(st, &sp);
+        let p = sqlite3_column_blob(sp, i32(col));
+        if (p != null) {
+            let n = int(sqlite3_column_bytes(sp, i32(col)));
+            if (n > 0) {
+                out = str_from(p, n);
+            }
+        }
+    }
+    return out;
+}
+
+fn finalize(st: Stmt) -> error {
+    if (st.handle == 0) {
+        return ok;
+    }
+    let mut err_out = ok;
+    unsafe {
+        let mut dbp: *u8 = null;
+        let mut sp: *u8 = null;
+        sqlite_db_ptr(st.db, &dbp);
+        sqlite_stmt_ptr(st, &sp);
+        let rc = sqlite3_finalize(sp);
+        if (int(rc) != 0) {
+            err_out = fail("sqlite finalize: " + sqlite_errmsg_ptr(dbp, rc));
+        }
+    }
+    return err_out;
+}
+
+// ---- statement-less SQL execution (no sqlite3_exec callbacks) ----
+
+fn sqlite_is_ws(c: int) -> bool {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+// Splits a SQL string on ';' outside single/double quotes and -- / /* */ comments.
+// Drops blank/comment-only segments.
+fn sqlite_split_sql(sql: str) -> list str {
+    let mut stmts = list str;
+    let n = len(sql);
+    let mut start = 0;
+    let mut i = 0;
+    let mut mode = 0; // 0=normal, 1='...', 2="...", 3=--..., 4=/*...*/
+    let mut has_code = false;
+
+    while (i < n) {
+        let c = sql[i];
+        if (mode == 0) {
+            if (c == '\'') {
+                mode = 1;
+                has_code = true;
+            } else if (c == '"') {
+                mode = 2;
+                has_code = true;
+            } else if (c == '-' && i + 1 < n && sql[i + 1] == '-') {
+                mode = 3;
+                i = i + 1;
+            } else if (c == '/' && i + 1 < n && sql[i + 1] == '*') {
+                mode = 4;
+                i = i + 1;
+            } else if (c == ';') {
+                if (has_code) {
+                    push(stmts, substr(sql, start, i));
+                }
+                start = i + 1;
+                has_code = false;
+            } else if (!sqlite_is_ws(c)) {
+                has_code = true;
+            }
+        } else if (mode == 1) {
+            if (c == '\'') {
+                if (i + 1 < n && sql[i + 1] == '\'') {
+                    i = i + 1;
+                } else {
+                    mode = 0;
+                }
+            }
+        } else if (mode == 2) {
+            if (c == '"') {
+                if (i + 1 < n && sql[i + 1] == '"') {
+                    i = i + 1;
+                } else {
+                    mode = 0;
+                }
+            }
+        } else if (mode == 3) {
+            if (c == '\n') {
+                mode = 0;
+            }
+        } else if (mode == 4) {
+            if (c == '*' && i + 1 < n && sql[i + 1] == '/') {
+                mode = 0;
+                i = i + 1;
+            }
+        }
+        i = i + 1;
+    }
+    if (has_code && start < n) {
+        push(stmts, substr(sql, start, n));
+    }
+    return stmts;
+}
+
+fn db_exec(db: Db, sql: str) -> error {
+    if (db.handle == 0) {
+        return fail("sqlite exec: database is closed");
+    }
+    let stmts = sqlite_split_sql(sql);
+    for (i in 0..len(stmts)) {
+        let (st, e_prep) = db_prepare(db, stmts[i]);
+        if (e_prep != ok) {
+            return e_prep;
+        }
+        let mut e_run = ok;
+        while (true) {
+            let (rc, e_step) = step(st);
+            if (e_step != ok) {
+                e_run = e_step;
+                break;
+            }
+            if (rc == sqlite_step_done()) {
+                break;
+            }
+            // Drain any rows (e.g. PRAGMA journal_mode=WAL returns one row).
+        }
+        let e_fin = finalize(st);
+        if (e_run != ok) {
+            return e_run;
+        }
+        if (e_fin != ok) {
+            return e_fin;
+        }
+    }
+    return ok;
+}
+
+// ---- transactions ----
+
+fn db_tx(db: Db) -> (DbTx, error) {
+    let e = db_exec(db, "BEGIN");
+    if (e != ok) {
+        return DbTx { db: db, active: false }, e;
+    }
+    return DbTx { db: db, active: true }, ok;
+}
+
+fn db_tx_commit(tx: DbTx) -> error {
+    if (!tx.active) {
+        return fail("sqlite tx commit: transaction is not active");
+    }
+    return db_exec(tx.db, "COMMIT");
+}
+
+fn db_tx_rollback(tx: DbTx) -> error {
+    if (!tx.active) {
+        return ok;
+    }
+    return db_exec(tx.db, "ROLLBACK");
+}

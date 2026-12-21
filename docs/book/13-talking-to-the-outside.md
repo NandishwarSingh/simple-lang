@@ -202,6 +202,33 @@ Response bodies and headers stay in memory via `open_memstream` and are read
 only after `fflush()`. Header names in `resp.headers` are lower-case. See
 `examples/http.simp` and `lib/README.md`.
 
+## SQLite with `lib/sqlite.simp`
+
+For embedded SQLite databases without `unsafe` pointer code in the caller and
+without `sqlite3_exec` callbacks, import `lib/sqlite.simp` and compile with
+`--link sqlite3`:
+
+```simp
+import "../lib/sqlite.simp";
+
+fn main() {
+    let (db, err) = db_open(":memory:");
+    if (err != ok) { return; }
+    let _ = db_exec(db, "CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT);");
+    let (st, _) = db_prepare(db, "INSERT INTO notes(id, body) VALUES (?, ?);");
+    let _ = bind_int(st, 1, 1);
+    let _ = bind_text(st, 2, "a" + chr(0) + "b");
+    let (_, _) = step(st);
+    let _ = finalize(st);
+    let _ = db_close(db);
+}
+```
+
+Text and blob columns are bound with their explicit length and read back via
+`sqlite3_column_bytes()`, so embedded NUL bytes survive. Use `db_tx`,
+`db_tx_commit`, and `db_tx_rollback` for transactions. See
+`examples/sqlite.simp` and `lib/README.md`.
+
 ---
 
 **Next:** [Maps →](14-maps.md)
