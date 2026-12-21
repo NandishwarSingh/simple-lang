@@ -323,6 +323,12 @@ for (k in ages) { ... }                // keys, in insertion order
 other module (`import "../lib/json.simp";`). They follow the same rules as
 user code, so `lib/json.simp` has no `unsafe` at all. See `lib/README.md`.
 
+Libraries that wrap a system C library require passing `--link <lib>` when
+compiling — for example, `lib/http.simp` wraps libcurl (in-memory via
+`open_memstream`, read only after `fflush`/`fclose`, `curl_global_init` once
+via `http_init()`, `https_only` unless `127.0.0.1`, `follow_redirects` off by
+default, streaming `max_body_bytes` cap) and requires `--link curl`.
+
 ### Built-ins
 
 - `print(x)` — prints an `int`, `bool`, or `str` followed by a newline.

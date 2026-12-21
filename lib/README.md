@@ -71,3 +71,29 @@ Common string helpers in plain safe Simple, no `unsafe`, no `extern`.
   only), `str_repeat(s, n)` (binary squaring; `n <= 0` returns `""`).
 
 See `examples/strings_lib.simp`.
+
+## http.simp
+
+HTTP/HTTPS client over libcurl (in-memory via `open_memstream`, no temp files).
+Link with `--link curl`:
+
+```sh
+simplec program.simp --link curl -o program
+```
+
+Works on macOS and Linux using ABI-stable libcurl option numbers.
+
+- `http_init() -> error`: call once at startup (calls
+  `curl_global_init(CURL_GLOBAL_DEFAULT)`). Never init/cleanup per request.
+- `http_opts_default() -> HttpOpts`: `timeout_s = 30`,
+  `connect_timeout_s = 10`, `max_body_bytes = 4194304` (4 MiB, enforced by a
+  streaming write callback), `follow_redirects = false`, `https_only = true`
+  (only `https://`, plus `http://127.0.0.1` for local tests).
+- `http_get(url, headers, opts) -> (HttpResponse, error)` and
+  `http_post(url, headers, body, opts) -> (HttpResponse, error)`:
+  `HttpResponse` has `status: int`, `body: str`, and
+  `headers: map str str` with lower-case header names.
+- `open_memstream` buffers are read only after `fflush()` so pointers and
+  sizes are guaranteed up to date (never before flush/close).
+
+See `examples/http.simp`.

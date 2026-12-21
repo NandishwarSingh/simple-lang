@@ -1,0 +1,447 @@
+// http.simp: HTTP/HTTPS client over libcurl (in-memory, no temp files).
+//
+// Requires linking with libcurl:
+//   simplec your_program.simp --link curl -o your_program
+//
+// Works on macOS and Linux (uses only ABI-stable libcurl option numbers and
+// open_memstream). Response bodies and headers are buffered in memory via
+// open_memstream; the pointers/sizes written by open_memstream are only valid
+// after fflush() or fclose(), so this library always calls fflush() before
+// inspecting them.
+//
+// Initialization: call http_init() once at program startup before spawning
+// threads (calls curl_global_init(CURL_GLOBAL_DEFAULT)). Never call
+// curl_global_init/cleanup per request, because that is not thread-safe.
+//
+// Safety defaults (http_opts_default()):
+//   - https_only = true (only https://, plus http://127.0.0.1 for local tests)
+//   - follow_redirects = false
+//   - timeout_s = 30, connect_timeout_s = 10
+//   - max_body_bytes = 4194304 (4 MiB; streaming write callback aborts past it)
+
+import "strings.simp";
+
+extern fn curl_global_init(flags: int) -> i32;
+extern fn curl_easy_init() -> *u8;
+extern fn curl_easy_setopt(curl: *u8, opt: i32, ..) -> i32;
+extern fn curl_easy_perform(curl: *u8) -> i32;
+extern fn curl_easy_getinfo(curl: *u8, info: i32, ..) -> i32;
+extern fn curl_easy_cleanup(curl: *u8);
+extern fn curl_easy_strerror(code: i32) -> *u8;
+extern fn curl_slist_append(list_ptr: *u8, header: str) -> *u8;
+extern fn curl_slist_free_all(list_ptr: *u8);
+extern fn open_memstream(bufp: **u8, sizep: *u64) -> *u8;
+extern fn fwrite(ptr: *u8, size: u64, nmemb: u64, fp: *u8) -> u64;
+extern fn fflush(fp: *u8) -> i32;
+extern fn fclose(fp: *u8) -> i32;
+extern fn malloc(size: u64) -> *u8;
+extern fn free(p: *u8);
+
+struct HttpOpts {
+    timeout_s: int,
+    connect_timeout_s: int,
+    max_body_bytes: int,
+    follow_redirects: bool,
+    https_only: bool,
+}
+
+struct HttpResponse {
+    status: int,
+    body: str,
+    headers: map str str,
+}
+
+fn http_opts_default() -> HttpOpts {
+    return HttpOpts{
+        timeout_s: 30,
+        connect_timeout_s: 10,
+        max_body_bytes: 4194304,
+        follow_redirects: false,
+        https_only: true,
+    };
+}
+
+fn http_empty_response() -> HttpResponse {
+    let hdrs = map str str;
+    return HttpResponse{ status: 0, body: "", headers: hdrs };
+}
+
+// Call once at startup before making concurrent HTTP requests.
+fn http_init() -> error {
+    let CURL_GLOBAL_DEFAULT = 3; // CURL_GLOBAL_SSL | CURL_GLOBAL_WIN32
+    unsafe {
+        let rc = curl_global_init(CURL_GLOBAL_DEFAULT);
+        if (int(rc) != 0) {
+            return fail("curl_global_init failed (code " + str(int(rc)) + ")");
+        }
+    }
+    return ok;
+}
+
+// ---- URL policy ----
+
+fn http_is_loopback_host_boundary(c: int) -> bool {
+    return c == ':' || c == '/' || c == '?' || c == '#';
+}
+
+// Allows https:// always. Allows http:// only when https_only is false OR the
+// host is exactly 127.0.0.1 (rejecting tricks like 127.0.0.1.evil.com or
+// 127.0.0.1@evil.com). Rejects all other schemes (file://, ftp://, etc.).
+fn http_check_url(url: str, https_only: bool) -> error {
+    if (len(url) == 0) {
+        return fail("http: URL is empty");
+    }
+    let low = str_to_lower(url);
+    if (str_starts_with(low, "https://")) {
+        if (len(url) <= 8) {
+            return fail("http: URL host is empty");
+        }
+        return ok;
+    }
+    if (str_starts_with(low, "http://")) {
+        if (len(url) <= 7) {
+            return fail("http: URL host is empty");
+        }
+        if (!https_only) {
+            return ok;
+        }
+        let prefix = "http://127.0.0.1";
+        if (str_starts_with(low, prefix)) {
+            if (len(low) == len(prefix) || http_is_loopback_host_boundary(low[len(prefix)])) {
+                return ok;
+            }
+        }
+        return fail("http: refusing non-https URL (only https:// or http://127.0.0.1 allowed): " + url);
+    }
+    return fail("http: unsupported URL scheme: " + url);
+}
+
+// ---- header parsing ----
+
+// Parses raw HTTP header bytes into a map with lower-case header names.
+// If multiple response blocks are present (e.g. redirects), resets on each
+// HTTP/ status line so only the final response's headers are returned.
+fn http_parse_headers(raw: str) -> map str str {
+    let mut out = map str str;
+    let (lines, err) = str_split(raw, "\n");
+    if (err != ok) {
+        return out;
+    }
+    for (i in 0..len(lines)) {
+        let line = str_trim(lines[i]);
+        if (len(line) == 0) { continue; }
+        if (str_starts_with(str_to_upper(line), "HTTP/")) {
+            let fresh = map str str;
+            out = fresh;
+            continue;
+        }
+        let colon = str_find(line, ":");
+        if (colon <= 0) { continue; }
+        let name = str_to_lower(str_trim(substr(line, 0, colon)));
+        let val = str_trim(substr(line, colon + 1, len(line)));
+        if (len(name) > 0) {
+            out[name] = val;
+        }
+    }
+    return out;
+}
+
+// ---- streaming body-size cap callback ----
+
+// State buffer layout (32 bytes = 4 x u64, accessed via little-endian byte helpers
+// so no raw pointer casts are needed):
+//   [0..7]   FILE* returned by open_memstream
+//   [8..15]  bytes written so far
+//   [16..23] max_body_bytes (0 = unlimited)
+//   [24..31] overflow flag (0 or 1)
+fn http_write_u64_at(base: *u8, off: int, val: u64) {
+    unsafe {
+        let mut v = val;
+        for (i in 0..8) {
+            *(base + off + i) = u8(v & u64(255));
+            v = v >> 8;
+        }
+    }
+}
+
+fn http_read_u64_at(base: *u8, off: int) -> u64 {
+    let mut v = u64(0);
+    unsafe {
+        let mut i = 7;
+        while (i >= 0) {
+            v = (v << 8) | u64(*(base + off + i));
+            i = i - 1;
+        }
+    }
+    return v;
+}
+
+fn http_store_ptr_at(base: *u8, off: int, p: *u8) {
+    unsafe {
+        let slot = base + off;
+        let pp: **u8 = slot;
+        *pp = p;
+    }
+}
+
+fn http_load_ptr_at(base: *u8, off: int, out_p: **u8) {
+    unsafe {
+        let slot = base + off;
+        let pp: **u8 = slot;
+        *out_p = *pp;
+    }
+}
+
+fn http_write_cb(ptr: *u8, size: u64, nmemb: u64, userdata: *u8) -> u64 {
+    let mut ret = u64(0);
+    unsafe {
+        let total = size * nmemb;
+        if (total != u64(0)) {
+            let written = http_read_u64_at(userdata, 8);
+            let max_b = http_read_u64_at(userdata, 16);
+            if (max_b > u64(0) && (total > max_b || written > max_b - total)) {
+                http_write_u64_at(userdata, 24, u64(1));
+                ret = u64(0); // aborts transfer with CURLE_WRITE_ERROR
+            } else {
+                let mut fp: *u8 = null;
+                http_load_ptr_at(userdata, 0, &fp);
+                if (fp != null) {
+                    let wrote = fwrite(ptr, size, nmemb, fp);
+                    if (wrote == nmemb) {
+                        http_write_u64_at(userdata, 8, written + total);
+                        ret = total;
+                    }
+                }
+            }
+        }
+    }
+    return ret;
+}
+
+// Response headers go to their own memstream. Without a header callback,
+// libcurl hands header lines to the write callback with CURLOPT_HEADERDATA as
+// its userdata, which here is a FILE* and not the write state.
+fn http_header_cb(ptr: *u8, size: u64, nmemb: u64, userdata: *u8) -> u64 {
+    let mut ret = u64(0);
+    unsafe {
+        let total = size * nmemb;
+        if (total == u64(0)) { return u64(0); }
+        if (userdata != null) {
+            let wrote = fwrite(ptr, size, nmemb, userdata);
+            if (wrote == nmemb) { ret = total; }
+        }
+    }
+    return ret;
+}
+
+fn http_curl_err(what: str, rc: i32, errbuf: *u8) -> error {
+    unsafe {
+        if (errbuf != null && *errbuf != u8(0)) {
+            return fail("http: " + what + ": " + cstr(errbuf));
+        }
+        let p = curl_easy_strerror(rc);
+        if (p != null) {
+            return fail("http: " + what + ": " + cstr(p));
+        }
+    }
+    return fail("http: " + what + " failed (curl code " + str(int(rc)) + ")");
+}
+
+fn http_mem_to_str(buf: *u8, sz: u64) -> str {
+    unsafe {
+        if (buf == null || sz == u64(0)) { return ""; }
+        return str_from(buf, int(sz));
+    }
+    return "";
+}
+
+// ---- core request engine ----
+
+fn http_request(method: str, url: str, headers: list str, body: str, opts: HttpOpts) -> (HttpResponse, error) {
+    let mut resp = http_empty_response();
+    let e_url = http_check_url(url, opts.https_only);
+    if (e_url != ok) {
+        return resp, e_url;
+    }
+
+    // ABI-stable libcurl option numbers (macOS & Linux).
+    let CURLOPT_WRITEDATA = i32(10001);
+    let CURLOPT_URL = i32(10002);
+    let CURLOPT_ERRORBUFFER = i32(10010);
+    let CURLOPT_TIMEOUT = i32(13);
+    let CURLOPT_POSTFIELDS = i32(10015);
+    let CURLOPT_USERAGENT = i32(10018);
+    let CURLOPT_HTTPHEADER = i32(10023);
+    let CURLOPT_HEADERDATA = i32(10029);
+    let CURLOPT_HEADERFUNCTION = i32(20079);
+    let CURLOPT_POST = i32(47);
+    let CURLOPT_FOLLOWLOCATION = i32(52);
+    let CURLOPT_POSTFIELDSIZE = i32(60);
+    let CURLOPT_MAXREDIRS = i32(68);
+    let CURLOPT_CONNECTTIMEOUT = i32(78);
+    let CURLOPT_HTTPGET = i32(80);
+    let CURLOPT_NOSIGNAL = i32(99);
+    let CURLOPT_MAXFILESIZE = i32(114);
+    let CURLOPT_REDIR_PROTOCOLS = i32(182);
+    let CURLOPT_WRITEFUNCTION = i32(20011);
+    let CURLINFO_RESPONSE_CODE = i32(2097154);
+
+    let mut out_status = 0;
+    let mut out_body = "";
+    let mut out_hdrs = "";
+    let mut err_out = ok;
+    let mut overflowed = false;
+
+    unsafe {
+        let curl = curl_easy_init();
+        if (curl == null) {
+            return resp, fail("http: curl_easy_init returned null");
+        }
+
+        let errbuf = malloc(u64(256));
+        if (errbuf != null) { *errbuf = u8(0); }
+
+        let cb_state = malloc(u64(32));
+        if (cb_state == null) {
+            if (errbuf != null) { free(errbuf); }
+            curl_easy_cleanup(curl);
+            return resp, fail("http: out of memory allocating write state");
+        }
+
+        let mut body_buf: *u8 = null;
+        let mut body_sz = u64(0);
+        let body_fp = open_memstream(&body_buf, &body_sz);
+        if (body_fp == null) {
+            free(cb_state);
+            if (errbuf != null) { free(errbuf); }
+            curl_easy_cleanup(curl);
+            return resp, fail("http: open_memstream failed for response body");
+        }
+
+        let mut hdr_buf: *u8 = null;
+        let mut hdr_sz = u64(0);
+        let hdr_fp = open_memstream(&hdr_buf, &hdr_sz);
+        if (hdr_fp == null) {
+            let _cb0 = fclose(body_fp);
+            if (body_buf != null) { free(body_buf); }
+            free(cb_state);
+            if (errbuf != null) { free(errbuf); }
+            curl_easy_cleanup(curl);
+            return resp, fail("http: open_memstream failed for response headers");
+        }
+
+        let mut max_cap = u64(0);
+        if (opts.max_body_bytes > 0) { max_cap = u64(opts.max_body_bytes); }
+        http_store_ptr_at(cb_state, 0, body_fp);
+        http_write_u64_at(cb_state, 8, u64(0));
+        http_write_u64_at(cb_state, 16, max_cap);
+        http_write_u64_at(cb_state, 24, u64(0));
+
+        let mut slist: *u8 = null;
+        for (i in 0..len(headers)) {
+            slist = curl_slist_append(slist, headers[i]);
+        }
+
+        let mut set_rc = curl_easy_setopt(curl, CURLOPT_URL, url);
+        if (int(set_rc) == 0) {
+            if (method == "POST") {
+                set_rc = curl_easy_setopt(curl, CURLOPT_POST, 1);
+                if (int(set_rc) == 0) { set_rc = curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body); }
+                if (int(set_rc) == 0) { set_rc = curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, len(body)); }
+            } else {
+                set_rc = curl_easy_setopt(curl, CURLOPT_HTTPGET, 1);
+            }
+        }
+        if (int(set_rc) == 0 && slist != null) {
+            set_rc = curl_easy_setopt(curl, CURLOPT_HTTPHEADER, slist);
+        }
+        if (int(set_rc) == 0) { set_rc = curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &http_write_cb); }
+        if (int(set_rc) == 0) { set_rc = curl_easy_setopt(curl, CURLOPT_WRITEDATA, cb_state); }
+        if (int(set_rc) == 0) { set_rc = curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, &http_header_cb); }
+        if (int(set_rc) == 0) { set_rc = curl_easy_setopt(curl, CURLOPT_HEADERDATA, hdr_fp); }
+        if (int(set_rc) == 0) { set_rc = curl_easy_setopt(curl, CURLOPT_USERAGENT, "simple-http/0.1"); }
+        if (int(set_rc) == 0) { set_rc = curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1); }
+        if (int(set_rc) == 0 && opts.timeout_s > 0) {
+            set_rc = curl_easy_setopt(curl, CURLOPT_TIMEOUT, opts.timeout_s);
+        }
+        if (int(set_rc) == 0 && opts.connect_timeout_s > 0) {
+            set_rc = curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, opts.connect_timeout_s);
+        }
+        if (int(set_rc) == 0 && opts.max_body_bytes > 0) {
+            set_rc = curl_easy_setopt(curl, CURLOPT_MAXFILESIZE, opts.max_body_bytes);
+        }
+        if (int(set_rc) == 0) {
+            if (opts.follow_redirects) {
+                set_rc = curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1);
+                if (int(set_rc) == 0) { set_rc = curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5); }
+                if (int(set_rc) == 0) {
+                    let mut protos = 2; // CURLPROTO_HTTPS
+                    if (!opts.https_only) { protos = 3; } // HTTP | HTTPS
+                    set_rc = curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, protos);
+                }
+            } else {
+                set_rc = curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0);
+            }
+        }
+        if (int(set_rc) == 0 && errbuf != null) {
+            set_rc = curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
+        }
+
+        if (int(set_rc) != 0) {
+            err_out = http_curl_err("curl_easy_setopt", set_rc, errbuf);
+        } else {
+            let perf_rc = curl_easy_perform(curl);
+            if (http_read_u64_at(cb_state, 24) != u64(0)) {
+                overflowed = true;
+            } else if (int(perf_rc) != 0) {
+                err_out = http_curl_err("curl_easy_perform", perf_rc, errbuf);
+            } else {
+                let mut code = 0;
+                let gi_rc = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+                if (int(gi_rc) != 0) {
+                    err_out = http_curl_err("curl_easy_getinfo", gi_rc, errbuf);
+                } else {
+                    out_status = int(code);
+                }
+            }
+        }
+
+        // IMPORTANT: open_memstream only updates body_buf/body_sz and hdr_buf/hdr_sz
+        // when the stream is flushed or closed. Always fflush() before reading them.
+        let _fb = fflush(body_fp);
+        let _fh = fflush(hdr_fp);
+        if (err_out == ok && !overflowed) {
+            out_body = http_mem_to_str(body_buf, body_sz);
+            out_hdrs = http_mem_to_str(hdr_buf, hdr_sz);
+        }
+        let _cb = fclose(body_fp);
+        let _ch = fclose(hdr_fp);
+        if (body_buf != null) { free(body_buf); }
+        if (hdr_buf != null) { free(hdr_buf); }
+        free(cb_state);
+        if (slist != null) { curl_slist_free_all(slist); }
+        if (errbuf != null) { free(errbuf); }
+        curl_easy_cleanup(curl);
+    }
+
+    if (overflowed) {
+        return resp, fail("http: response body exceeds max_body_bytes (" + str(opts.max_body_bytes) + ")");
+    }
+    if (err_out != ok) {
+        return resp, err_out;
+    }
+    resp.status = out_status;
+    resp.body = out_body;
+    resp.headers = http_parse_headers(out_hdrs);
+    return resp, ok;
+}
+
+fn http_get(url: str, headers: list str, opts: HttpOpts) -> (HttpResponse, error) {
+    let (resp, err) = http_request("GET", url, headers, "", opts);
+    return resp, err;
+}
+
+fn http_post(url: str, headers: list str, body: str, opts: HttpOpts) -> (HttpResponse, error) {
+    let (resp, err) = http_request("POST", url, headers, body, opts);
+    return resp, err;
+}

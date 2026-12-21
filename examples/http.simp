@@ -1,0 +1,151 @@
+// http.simp: demo and self-test for lib/http.simp (link with --link curl).
+//
+// Starts a tiny HTTP/1.1 server on 127.0.0.1 using Simple's TCP built-ins in
+// a spawned task, then exercises:
+//   - GET /hello (200 + lowercase header lookup)
+//   - POST /echo (echoes request body)
+//   - GET /missing (404)
+//   - GET /big with max_body_bytes=128 (refused mid-stream)
+//   - GET /redir with default follow_redirects=false (returns 302 + location)
+//   - http://example.com/ with default https_only=true (refused)
+
+import "../lib/http.simp";
+import "../lib/strings.simp";
+
+fn parse_content_length(req: str) -> int {
+    let low = str_to_lower(req);
+    let i = str_find(low, "\r\ncontent-length:");
+    if (i < 0) { return 0; }
+    let start = i + len("\r\ncontent-length:");
+    let end = str_find_from(low, "\r\n", start);
+    let mut s = "";
+    if (end < 0) { s = str_trim(substr(low, start, len(low))); }
+    else { s = str_trim(substr(low, start, end)); }
+    let mut val = 0;
+    for (k in 0..len(s)) {
+        let c = s[k];
+        if (c < '0' || c > '9') { break; }
+        val = val * 10 + (c - '0');
+    }
+    return val;
+}
+
+fn read_http_request(cfd: int) -> str {
+    let mut buf = "";
+    while (str_find(buf, "\r\n\r\n") < 0) {
+        let (chunk, err) = net_recv(cfd, 4096);
+        if (err != ok || len(chunk) == 0) { return buf; }
+        buf = buf + chunk;
+    }
+    let sep = str_find(buf, "\r\n\r\n");
+    let body_start = sep + 4;
+    let clen = parse_content_length(buf);
+    while (len(buf) - body_start < clen) {
+        let (chunk, err) = net_recv(cfd, 4096);
+        if (err != ok || len(chunk) == 0) { break; }
+        buf = buf + chunk;
+    }
+    return buf;
+}
+
+fn send_http_resp(cfd: int, status_line: str, extra_hdr: str, body: str) {
+    let mut hdr = "HTTP/1.1 " + status_line + "\r\n" +
+                  "Content-Length: " + str(len(body)) + "\r\n" +
+                  "Connection: close\r\n";
+    if (len(extra_hdr) > 0) { hdr = hdr + extra_hdr + "\r\n"; }
+    let _e = net_send(cfd, hdr + "\r\n" + body);
+}
+
+fn serve_five(lfd: int, done: chan int) {
+    for (_i in 0..5) {
+        let (cfd, ae) = tcp_accept(lfd);
+        if (ae != ok) { break; }
+        let req = read_http_request(cfd);
+        if (str_starts_with(req, "GET /hello ")) {
+            send_http_resp(cfd, "200 OK", "X-Custom: Hello-Header", "hello from simple");
+        } else if (str_starts_with(req, "POST /echo ")) {
+            let sep = str_find(req, "\r\n\r\n");
+            let mut rbody = "";
+            if (sep >= 0) { rbody = substr(req, sep + 4, len(req)); }
+            send_http_resp(cfd, "200 OK", "Content-Type: text/plain", rbody);
+        } else if (str_starts_with(req, "GET /missing ")) {
+            send_http_resp(cfd, "404 Not Found", "", "not found");
+        } else if (str_starts_with(req, "GET /big ")) {
+            send_http_resp(cfd, "200 OK", "", str_repeat("x", 1024));
+        } else if (str_starts_with(req, "GET /redir ")) {
+            send_http_resp(cfd, "302 Found", "Location: /hello", "redirecting");
+        } else {
+            send_http_resp(cfd, "400 Bad Request", "", "bad");
+        }
+        let _c = net_close(cfd);
+    }
+    send(done, 1);
+}
+
+fn main() {
+    let e_init = http_init();
+    if (e_init != ok) {
+        print("FAIL init: " + e_init.msg);
+        exit(1);
+    }
+
+    let (lfd, e_listen) = tcp_listen("127.0.0.1", 0);
+    if (e_listen != ok) {
+        print("FAIL listen: " + e_listen.msg);
+        exit(1);
+    }
+    let (port, e_port) = tcp_port(lfd);
+    if (e_port != ok) {
+        let _c = net_close(lfd);
+        print("FAIL port: " + e_port.msg);
+        exit(1);
+    }
+    let base = "http://127.0.0.1:" + str(port);
+    let done = chan int(1);
+    spawn serve_five(lfd, done);
+
+    let no_hdrs = list str;
+    let opts = http_opts_default();
+
+    // 1. GET /hello
+    let (r1, e1) = http_get(base + "/hello", no_hdrs, opts);
+    let mut x_hdr = "";
+    if (has(r1.headers, "x-custom")) { x_hdr = r1.headers["x-custom"]; }
+    print("get_ok=" + str(e1 == ok && r1.status == 200 && r1.body == "hello from simple" && x_hdr == "Hello-Header"));
+
+    // 2. POST /echo
+    let mut post_hdrs = list str;
+    push(post_hdrs, "Content-Type: text/plain");
+    let (r2, e2) = http_post(base + "/echo", post_hdrs, "ping-123", opts);
+    print("post_echo_ok=" + str(e2 == ok && r2.status == 200 && r2.body == "ping-123"));
+
+    // 3. 404
+    let (r3, e3) = http_get(base + "/missing", no_hdrs, opts);
+    print("not_found_ok=" + str(e3 == ok && r3.status == 404 && r3.body == "not found"));
+
+    // 4. Body over max_body_bytes
+    let mut small_opts = http_opts_default();
+    small_opts.max_body_bytes = 128;
+    let (_r4, e4) = http_get(base + "/big", no_hdrs, small_opts);
+    print("over_limit_refused=" + str(e4 != ok));
+
+    // 5. Redirect NOT followed by default
+    let (r5, e5) = http_get(base + "/redir", no_hdrs, opts);
+    let mut loc = "";
+    if (has(r5.headers, "location")) { loc = r5.headers["location"]; }
+    print("redir_not_followed=" + str(e5 == ok && r5.status == 302 && loc == "/hello"));
+
+    // 6. Non-loopback http:// refused by default
+    let (_r6, e6) = http_get("http://example.com/", no_hdrs, opts);
+    print("http_non_loopback_refused=" + str(e6 != ok));
+
+    // 7. Loopback lookalike host refused
+    let (_r7, e7) = http_get("http://127.0.0.1.evil.com/", no_hdrs, opts);
+    print("loopback_lookalike_refused=" + str(e7 != ok));
+
+    let _lc = net_close(lfd);
+    if (e1 == ok && e2 == ok && e3 == ok && e5 == ok) {
+        let _ = recv(done);
+    }
+    print("HTTP OK");
+}

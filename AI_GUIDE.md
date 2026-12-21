@@ -303,6 +303,10 @@ import "textkit/tally.simp" as freq;   // qualified: call freq.tally(...)
 Paths are relative to the importing file. There is one flat program; an
 imported function is called by its plain name unless you alias the import.
 
+Bundled libraries live in `lib/` (`json.simp`, `strings.simp`, `process.simp`,
+`http.simp`). `lib/http.simp` wraps libcurl in memory (`open_memstream`, flushed
+before reading) and requires `--link curl`; call `http_init()` once at startup.
+
 ### `unsafe` and C interop (only when explicitly required)
 ```simp
 extern fn puts(s: str) -> i32;         // declare a C function

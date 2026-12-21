@@ -178,6 +178,30 @@ let (names, le) = list_dir(".");                    // no "." or "..", sorted by
 `list_dir` excludes `.` and `..` and sorts names bytewise, so the order is
 identical on macOS and Linux.
 
+## HTTP with `lib/http.simp`
+
+For HTTP and HTTPS requests without shell calls or temp files, import
+`lib/http.simp` and compile with `--link curl`:
+
+```simp
+import "../lib/http.simp";
+
+fn main() {
+    let _ = http_init();  // call once at startup
+    let opts = http_opts_default(); // https_only, no redirects, 4 MiB cap
+    let hdrs = list str;
+    let (resp, err) = http_get("https://example.com/", hdrs, opts);
+    if (err == ok) {
+        print(resp.status);
+        print(resp.body);
+    }
+}
+```
+
+Response bodies and headers stay in memory via `open_memstream` and are read
+only after `fflush()`. Header names in `resp.headers` are lower-case. See
+`examples/http.simp` and `lib/README.md`.
+
 ---
 
 **Next:** [Maps →](14-maps.md)
