@@ -24,9 +24,13 @@ RFC 8259 JSON in plain safe Simple, no `unsafe`, no `extern`.
 - Nesting is capped at 512 levels; the parser and serializer use an explicit
   stack, never recursion.
 
-`json_str_decoded` turns `\n \t \" \\ \/` and ASCII `\uXXXX` into bytes and
-leaves other `\uXXXX` escapes as written, until Simple can make a str from
-an arbitrary byte (simple-lang #21).
+`json_str_decoded` turns every escape into bytes: `\n \t \r \b \f \" \\ \/`,
+and `\uXXXX` into UTF-8, with a surrogate pair as one code point and a lone
+surrogate as U+FFFD. `json_quote(s) -> str` goes the other way: the JSON string
+literal for `s`, quotes included, escaping `"`, `\` and control characters and
+keeping UTF-8 as is, so quoting, parsing and decoding gives back the same
+bytes. `examples/json_text.simp` checks both with curly quotes, emoji and
+Hindi text.
 
 `examples/json.simp` round-trips about 1.1 MB. On an M5 the parse of 1 MB
 takes about 5 ms.

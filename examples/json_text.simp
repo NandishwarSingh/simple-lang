@@ -1,0 +1,78 @@
+// json_text.simp: lib/json.simp decodes every \u escape to UTF-8 and builds
+// JSON strings with json_quote, and the two round-trip byte for byte.
+// Output is printed as hex so this file and its expected output stay ASCII.
+import "../lib/json.simp";
+
+fn hex_bytes(s: str) -> str {
+    let digits = "0123456789abcdef";
+    let mut out = "";
+    for (i in 0..len(s)) {
+        if (i > 0) { out = out + " "; }
+        let c = s[i];
+        out = out + substr(digits, c >> 4, (c >> 4) + 1) + substr(digits, c & 15, (c & 15) + 1);
+    }
+    return out;
+}
+
+// Printable view: bytes outside 32..126 shown as <xx>.
+fn ascii_view(s: str) -> str {
+    let mut out = "";
+    for (i in 0..len(s)) {
+        let c = s[i];
+        if (c >= 32 && c < 127) { out = out + substr(s, i, i + 1); }
+        else { out = out + "<" + hex_bytes(substr(s, i, i + 1)) + ">"; }
+    }
+    return out;
+}
+
+// Parse a JSON document that is a single string and decode it.
+fn decode(doc: str) -> (str, error) {
+    let (nodes, root, e) = json_parse(doc);
+    if (e != ok) { return "", e; }
+    if (json_kind(nodes, root) != json_kind_str()) { return "", fail("not a string"); }
+    return json_str_decoded(nodes, root), ok;
+}
+
+fn show(label: str, doc: str) {
+    let (s, e) = decode(doc);
+    if (e != ok) { print(label + ": error " + e.msg); return; }
+    print(label + ": " + hex_bytes(s));
+}
+
+fn main() -> int {
+    show("curly quote U+2019", "\"\\u2019\"");
+    show("e acute U+00E9", "\"caf\\u00e9\"");
+    show("emoji U+1F600 (surrogate pair)", "\"\\ud83d\\ude00\"");
+    show("hindi namaste", "\"\\u0928\\u092e\\u0938\\u094d\\u0924\\u0947\"");
+    show("lone high surrogate then x", "\"\\ud83dx\"");
+    show("lone low surrogate", "\"\\ude00\"");
+    show("high then non-low escape", "\"\\ud83d\\u0041\"");
+    show("backspace and form feed", "\"\\b\\f\"");
+    show("NUL escape", "\"a\\u0000b\"");
+    show("max BMP U+FFFF", "\"\\uffff\"");
+
+    // json_quote then parse then decode gives back the same bytes.
+    let mut cases = list str;
+    push(cases, "plain");
+    push(cases, "say \"hi\" \\ bye");
+    push(cases, "line1\nline2\ttab\rcr");
+    push(cases, chr(1) + chr(31) + chr(8) + chr(12) + chr(127));
+    push(cases, "caf" + chr(195) + chr(169));                        // UTF-8 bytes kept raw
+    push(cases, chr(240) + chr(159) + chr(152) + chr(128) + " smile");
+    push(cases, "");
+    let mut all = true;
+    for (i in 0..len(cases)) {
+        let q = json_quote(cases[i]);
+        let (back, e) = decode(q);
+        let same = e == ok && back == cases[i];
+        if (!same) { all = false; }
+        print("quote round trip " + str(i) + ": " + str(same) + "  " + ascii_view(q));
+    }
+    print("all round trips: " + str(all));
+
+    // Decoded escapes quote back to raw UTF-8 and decode to the same bytes.
+    let (emoji, e1) = decode("\"\\ud83d\\ude00\\u2019\"");
+    let (again, e2) = decode(json_quote(emoji));
+    print("escape -> utf8 -> quote -> decode stable: " + str(e1 == ok && e2 == ok && again == emoji));
+    return 0;
+}

@@ -321,7 +321,9 @@ for (k in ages) { ... }                // keys, in insertion order
 
 `lib/` holds libraries written in Simple itself, imported by path like any
 other module (`import "../lib/json.simp";`). They follow the same rules as
-user code, so `lib/json.simp` has no `unsafe` at all. See `lib/README.md`.
+user code, so `lib/json.simp` has no `unsafe` at all; `json_quote(s)` builds a
+JSON string and `json_str_decoded` decodes every escape, `\uXXXX` to UTF-8
+included. See `lib/README.md`.
 
 Libraries that wrap a system C library require passing `--link <lib>` when
 compiling — for example, `lib/http.simp` wraps libcurl (in-memory via

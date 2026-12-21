@@ -303,6 +303,9 @@ import "textkit/tally.simp" as freq;   // qualified: call freq.tally(...)
 Paths are relative to the importing file. There is one flat program; an
 imported function is called by its plain name unless you alias the import.
 
+To write JSON, build it as a string and quote text with `json_quote(s)` from
+`lib/json.simp`; `json_str_decoded` reads any escape back, `\uXXXX` included.
+
 Bundled libraries live in `lib/` (`json.simp`, `strings.simp`, `process.simp`,
 `poll.simp`, `signal.simp`, `http.simp`, `sqlite.simp`, `sodium.simp`, `bytes.simp`). `lib/http.simp` wraps libcurl in
 memory (`open_memstream`, flushed before reading) and requires `--link curl`;

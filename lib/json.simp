@@ -180,9 +180,27 @@ fn json_join_chunks(chunks_in: list str) -> str {
     return cur[0];
 }
 
-// Decode a validated raw JSON string interior for common escapes & ASCII \u00xx.
-// Non-ASCII \uXXXX escapes and \b/\f are kept escaped because Simple string
-// literals don't provide a byte-from-int constructor without unsafe.
+// The UTF-8 bytes of one Unicode code point (0 to 0x10FFFF).
+fn json_utf8(code: int) -> str {
+    if (code < 128) { return chr(code); }
+    if (code < 2048) {
+        return chr(192 | (code >> 6)) + chr(128 | (code & 63));
+    }
+    if (code < 65536) {
+        return chr(224 | (code >> 12)) + chr(128 | ((code >> 6) & 63)) + chr(128 | (code & 63));
+    }
+    return chr(240 | (code >> 18)) + chr(128 | ((code >> 12) & 63)) +
+        chr(128 | ((code >> 6) & 63)) + chr(128 | (code & 63));
+}
+
+fn json_hex4(raw: str, at: int) -> int {
+    return json_hex_val(raw[at]) * 4096 + json_hex_val(raw[at + 1]) * 256 +
+        json_hex_val(raw[at + 2]) * 16 + json_hex_val(raw[at + 3]);
+}
+
+// Decode a validated raw JSON string interior: every escape, with \uXXXX
+// turned into UTF-8. A surrogate pair becomes one code point; a lone
+// surrogate becomes U+FFFD, the replacement character.
 fn json_unescape(raw: str) -> str {
     let n = len(raw);
     let mut has_esc = false;
@@ -209,14 +227,29 @@ fn json_unescape(raw: str) -> str {
             else if (esc == 'n') { push(chunks, "\n"); i = i + 2; }
             else if (esc == 'r') { push(chunks, "\r"); i = i + 2; }
             else if (esc == 't') { push(chunks, "\t"); i = i + 2; }
+            else if (esc == 'b') { push(chunks, chr(8)); i = i + 2; }
+            else if (esc == 'f') { push(chunks, chr(12)); i = i + 2; }
             else if (esc == 'u' && i + 5 < n) {
-                let code = json_hex_val(raw[i + 2]) * 4096 + json_hex_val(raw[i + 3]) * 256 + json_hex_val(raw[i + 4]) * 16 + json_hex_val(raw[i + 5]);
-                if (code == 10) { push(chunks, "\n"); }
-                else if (code == 13) { push(chunks, "\r"); }
-                else if (code == 9) { push(chunks, "\t"); }
-                else if (code >= 32 && code <= 126) { push(chunks, json_ascii_char(code)); }
-                else { push(chunks, substr(raw, i, i + 6)); }
+                let code = json_hex4(raw, i + 2);
                 i = i + 6;
+                if (code >= 55296 && code <= 56319) {
+                    // high surrogate: needs a \uDC00-\uDFFF right after it
+                    if (i + 5 < n && raw[i] == '\\' && raw[i + 1] == 'u') {
+                        let low = json_hex4(raw, i + 2);
+                        if (low >= 56320 && low <= 57343) {
+                            push(chunks, json_utf8(65536 + (code - 55296) * 1024 + (low - 56320)));
+                            i = i + 6;
+                        } else {
+                            push(chunks, json_utf8(65533));
+                        }
+                    } else {
+                        push(chunks, json_utf8(65533));
+                    }
+                } else if (code >= 56320 && code <= 57343) {
+                    push(chunks, json_utf8(65533)); // low surrogate on its own
+                } else {
+                    push(chunks, json_utf8(code));
+                }
             } else {
                 push(chunks, substr(raw, i, i + 2));
                 i = i + 2;
@@ -229,6 +262,37 @@ fn json_unescape(raw: str) -> str {
     if (n > seg_start) {
         push(chunks, substr(raw, seg_start, n));
     }
+    return json_join_chunks(chunks);
+}
+
+// The JSON string literal for `s`, quotes included: `"`, `\` and control
+// characters are escaped, everything else (UTF-8 included) is kept as is,
+// so json_str_decoded of the parsed result gives back `s` byte for byte.
+fn json_quote(s: str) -> str {
+    let n = len(s);
+    let hex = "0123456789abcdef";
+    let mut chunks = list str;
+    push(chunks, "\"");
+    let mut seg_start = 0;
+    for (i in 0..n) {
+        let c = s[i];
+        let mut rep = "";
+        if (c == '"') { rep = "\\\""; }
+        else if (c == '\\') { rep = "\\\\"; }
+        else if (c == 10) { rep = "\\n"; }
+        else if (c == 13) { rep = "\\r"; }
+        else if (c == 9) { rep = "\\t"; }
+        else if (c == 8) { rep = "\\b"; }
+        else if (c == 12) { rep = "\\f"; }
+        else if (c < 32) { rep = "\\u00" + substr(hex, c >> 4, (c >> 4) + 1) + substr(hex, c & 15, (c & 15) + 1); }
+        if (len(rep) > 0) {
+            if (i > seg_start) { push(chunks, substr(s, seg_start, i)); }
+            push(chunks, rep);
+            seg_start = i + 1;
+        }
+    }
+    if (n > seg_start) { push(chunks, substr(s, seg_start, n)); }
+    push(chunks, "\"");
     return json_join_chunks(chunks);
 }
 

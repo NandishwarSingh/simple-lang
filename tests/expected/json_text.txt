@@ -1,0 +1,19 @@
+curly quote U+2019: e2 80 99
+e acute U+00E9: 63 61 66 c3 a9
+emoji U+1F600 (surrogate pair): f0 9f 98 80
+hindi namaste: e0 a4 a8 e0 a4 ae e0 a4 b8 e0 a5 8d e0 a4 a4 e0 a5 87
+lone high surrogate then x: ef bf bd 78
+lone low surrogate: ef bf bd
+high then non-low escape: ef bf bd 41
+backspace and form feed: 08 0c
+NUL escape: 61 00 62
+max BMP U+FFFF: ef bf bf
+quote round trip 0: true  "plain"
+quote round trip 1: true  "say \"hi\" \\ bye"
+quote round trip 2: true  "line1\nline2\ttab\rcr"
+quote round trip 3: true  "\u0001\u001f\b\f<7f>"
+quote round trip 4: true  "caf<c3><a9>"
+quote round trip 5: true  "<f0><9f><98><80> smile"
+quote round trip 6: true  ""
+all round trips: true
+escape -> utf8 -> quote -> decode stable: true
