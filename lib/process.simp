@@ -292,6 +292,36 @@ fn proc_wait(pid: int) -> (int, error) {
     return -1, ok;
 }
 
+// Has `pid` exited? Returns (true, exit code) once it has (128 + signal if
+// signaled), and (false, -1) while it is still running, without blocking.
+// After it returns true the child is reaped: don't ask about that pid again.
+fn proc_try_wait(pid: int) -> (bool, int, error) {
+    let mut status = i32(0);
+    while (true) {
+        let mut r = i32(0);
+        unsafe {
+            r = waitpid(i32(pid), &status, i32(1)); // WNOHANG, 1 on macOS and Linux
+        }
+        if (r < i32(0)) {
+            let err_code = proc_errno();
+            if (err_code == 4) {
+                continue; // EINTR
+            }
+            return false, -1, proc_err_str("waitpid(" + str(pid) + ", WNOHANG)", err_code);
+        }
+        if (r == i32(0)) {
+            return false, -1, ok;
+        }
+        let st = int(status);
+        let term_sig = st & 127;
+        if (term_sig == 0) {
+            return true, (st >> 8) & 255, ok;
+        }
+        return true, 128 + term_sig, ok;
+    }
+    return false, -1, ok;
+}
+
 // Send `signal` to `pid`.
 fn proc_kill(pid: int, signal: int) -> error {
     let mut rc = i32(0);

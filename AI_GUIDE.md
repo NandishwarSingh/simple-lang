@@ -304,7 +304,7 @@ Paths are relative to the importing file. There is one flat program; an
 imported function is called by its plain name unless you alias the import.
 
 Bundled libraries live in `lib/` (`json.simp`, `strings.simp`, `process.simp`,
-`http.simp`, `sqlite.simp`, `sodium.simp`). `lib/http.simp` wraps libcurl in
+`poll.simp`, `http.simp`, `sqlite.simp`, `sodium.simp`, `bytes.simp`). `lib/http.simp` wraps libcurl in
 memory (`open_memstream`, flushed before reading) and requires `--link curl`;
 call `http_init()` once at startup. `lib/sqlite.simp` wraps libsqlite3 with
 opaque safe handles, no `sqlite3_exec` callbacks, length-preserving NUL-safe
@@ -316,7 +316,11 @@ helpers) with exact byte-length checks and requires `--link sodium`.
 bounds-checked `BytesReader` (`u8`, `u16`/`u32`/`u64`/`i32`/`i64`/`f64` LE+BE,
 slices, `utf16le_to_str`), `env(name) -> (str, bool)`, `cwd() -> (str, error)`,
 and `make_temp_dir(prefix) -> (str, error)` (`read_file`/`write_file` already
-keep NULs and exact byte lengths).
+keep NULs and exact byte lengths). `lib/poll.simp` (no extra `--link`) waits on
+several fds: `poll_fds(fds, timeout_ms) -> (list int, error)` gives revents per
+fd in order, and `poll_ready(rev)` is true for any bit (Linux signals EOF with
+POLLHUP alone, so never test only POLLIN). `proc_try_wait(pid) -> (bool, int,
+error)` in `lib/process.simp` reaps without blocking.
 
 ### `unsafe` and C interop (only when explicitly required)
 ```simp

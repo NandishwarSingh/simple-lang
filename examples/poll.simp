@@ -1,0 +1,142 @@
+// poll.simp: read from three child processes at once with lib/poll.simp,
+// and reap each one with proc_try_wait without blocking on the others.
+// 1) a pipe nobody writes to: poll times out with nothing to report
+// 2) three children that print and exit with codes 0, 3 and 5 at different
+//    times; whichever has output is read first, none blocks the others
+// 3) proc_try_wait says "still running" for a child that sleeps, then
+//    reports its code once it exits
+// 4) open-fd count unchanged before vs after
+import "../lib/process.simp";
+import "../lib/poll.simp";
+import "../lib/strings.simp";
+
+fn count_open_fds() -> int {
+    let mut count = 0;
+    for (fd in 0..64) {
+        let mut rc = i32(-1);
+        unsafe {
+            rc = fcntl(i32(fd), i32(1));
+        }
+        if (rc >= i32(0)) {
+            count = count + 1;
+        }
+    }
+    return count;
+}
+
+fn spawn_sh(script: str) -> (Proc, error) {
+    let mut a = list str;
+    push(a, "-c");
+    push(a, script);
+    let (p, e) = proc_spawn("/bin/sh", a, list str);
+    if (e != ok) { return p, e; }
+    let _a = fd_close(p.stdin);
+    let _b = fd_close(p.cdp_in);
+    let _c = fd_close(p.cdp_out);
+    return p, ok;
+}
+
+fn main() -> int {
+    let fds_before = count_open_fds();
+
+    // 1. Timeout on a silent pipe.
+    let (quiet, eq) = spawn_sh("sleep 1");
+    if (eq != ok) { print("FAIL spawn: " + eq.msg); return 1; }
+    let mut one = list int;
+    push(one, quiet.stdout);
+    let t0 = now_ms();
+    let (rev0, ep0) = poll_fds(one, 100);
+    let waited = now_ms() - t0;
+    if (ep0 != ok) { print("FAIL poll: " + ep0.msg); return 1; }
+    print("timeout: nothing ready=" + str(!poll_ready(rev0[0])) + ", waited about 100 ms=" + str(waited >= 90 && waited < 900));
+    let _k = proc_kill(quiet.pid, 9);
+    let (qcode, _qe) = proc_wait(quiet.pid);
+    let _qc = fd_close(quiet.stdout);
+    print("killed child exit=" + str(qcode));
+
+    // 2. Three children at once.
+    let mut procs = list int;     // pids
+    let mut fds = list int;       // their stdout, -1 once closed
+    let mut outs = list str;
+    let names = ["a", "b", "c"];
+    let scripts = ["sleep 0.3; echo from-a; exit 0", "echo from-b; exit 3", "sleep 0.15; echo from-c; exit 5"];
+    for (i in 0..3) {
+        let (p, e) = spawn_sh(scripts[i]);
+        if (e != ok) { print("FAIL spawn " + names[i] + ": " + e.msg); return 1; }
+        push(procs, p.pid);
+        push(fds, p.stdout);
+        push(outs, "");
+    }
+    let mut open = 3;
+    let mut first = "";
+    let mut rounds = 0;
+    while (open > 0 && rounds < 1000) {
+        rounds = rounds + 1;
+        let (rev, ep) = poll_fds(fds, 2000);
+        if (ep != ok) { print("FAIL poll: " + ep.msg); return 1; }
+        for (i in 0..3) {
+            if (fds[i] >= 0 && poll_ready(rev[i])) {
+                let (chunk, re) = fd_read(fds[i], 4096);
+                if (re != ok || len(chunk) == 0) {
+                    let _c = fd_close(fds[i]);
+                    fds[i] = -1;
+                    open = open - 1;
+                } else {
+                    if (first == "") { first = names[i]; }
+                    outs[i] = outs[i] + chunk;
+                }
+            }
+        }
+    }
+    print("read all three: " + str(open == 0));
+    print("first with output: " + first);
+    for (i in 0..3) {
+        print(names[i] + " said: " + str_trim(outs[i]));
+    }
+    let mut codes = list int;
+    for (i in 0..3) { push(codes, -1); }
+    let mut left = 3;
+    let mut tries = 0;
+    while (left > 0 && tries < 400) {
+        tries = tries + 1;
+        for (i in 0..3) {
+            if (codes[i] < 0) {
+                let (done, code, we) = proc_try_wait(procs[i]);
+                if (we != ok) { print("FAIL try_wait: " + we.msg); return 1; }
+                if (done) { codes[i] = code; left = left - 1; }
+            }
+        }
+        if (left > 0) { sleep_ms(10); }
+    }
+    for (i in 0..3) {
+        print(names[i] + " exit=" + str(codes[i]));
+    }
+
+    // 3. Running, then finished.
+    let (slow, es) = spawn_sh("sleep 0.2; exit 7");
+    if (es != ok) { print("FAIL spawn: " + es.msg); return 1; }
+    let (d1, c1, e1) = proc_try_wait(slow.pid);
+    if (e1 != ok) { print("FAIL try_wait: " + e1.msg); return 1; }
+    print("while sleeping: done=" + str(d1) + " code=" + str(c1));
+    let mut d2 = false;
+    let mut c2 = -1;
+    let mut n = 0;
+    while (!d2 && n < 300) {
+        n = n + 1;
+        sleep_ms(10);
+        let (dd, cc, ee) = proc_try_wait(slow.pid);
+        if (ee != ok) { print("FAIL try_wait: " + ee.msg); return 1; }
+        d2 = dd;
+        c2 = cc;
+    }
+    let _sc = fd_close(slow.stdout);
+    print("after it exits: done=" + str(d2) + " code=" + str(c2));
+
+    // 4. No fd leaked.
+    print("fds unchanged: " + str(count_open_fds() == fds_before));
+
+    // An empty list is an error value, not a crash.
+    let (_, ee) = poll_fds(list int, 0);
+    print("empty list refused: " + str(ee != ok));
+    return 0;
+}

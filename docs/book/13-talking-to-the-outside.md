@@ -279,6 +279,34 @@ fn main() {
 Every `BytesReader` read is bounds-checked and returns an error on short input
 instead of trapping. See `examples/bytes.simp` and `lib/README.md`.
 
+## Several children at once with `lib/poll.simp`
+
+`fd_read` waits until its one fd has data. When a program runs a few child
+processes, it needs to read whichever one has something, and check which have
+finished without waiting on the rest:
+
+```simp
+import "../lib/process.simp";
+import "../lib/poll.simp";
+
+fn main() {
+    let mut fds = list int;   // the children's stdout pipes
+    // ... proc_spawn a few children and push(fds, p.stdout) ...
+    let (rev, e) = poll_fds(fds, 1000);
+    if (e != ok) { return; }
+    for (i in 0..len(fds)) {
+        if (poll_ready(rev[i])) {
+            let (chunk, re) = fd_read(fds[i], 4096);
+            // "" means that child closed its end
+        }
+    }
+    let (done, code, we) = proc_try_wait(pid); // never blocks
+}
+```
+
+Any bit in a revents value means "read now": at end of file Linux sets only
+POLLHUP, not POLLIN. See `examples/poll.simp` and `lib/README.md`.
+
 ---
 
 **Next:** [Maps →](14-maps.md)

@@ -1,0 +1,14 @@
+timeout: nothing ready=true, waited about 100 ms=true
+killed child exit=137
+read all three: true
+first with output: b
+a said: from-a
+b said: from-b
+c said: from-c
+a exit=0
+b exit=3
+c exit=5
+while sleeping: done=false code=-1
+after it exits: done=true code=7
+fds unchanged: true
+empty list refused: true

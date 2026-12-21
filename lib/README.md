@@ -52,6 +52,30 @@ and `cstr`).
 - `fd_write(fd, data) -> error`, `fd_read(fd, max) -> (str, error)` (`""` at
   EOF), `fd_close(fd) -> error`, `proc_wait(pid) -> (int, error)`, and
   `proc_kill(pid, signal) -> error`.
+- `proc_try_wait(pid) -> (bool, int, error)`: `waitpid` with `WNOHANG`.
+  `(false, -1)` while the child runs, `(true, code)` once it has exited (and
+  is reaped), with 128 + signal for a signaled child.
+
+## poll.simp
+
+Works on macOS and Linux (the pollfd layout and the POLL* bits are the same
+on both). Wait on several file descriptors at once, for example the stdout
+pipes of a few child processes.
+
+- `poll_fds(fds, timeout_ms) -> (list int, error)`: blocks until one fd has
+  something to report or the timeout passes (`-1` waits for ever, `0` just
+  checks) and returns each fd's revents in the same order. Negative fds are
+  skipped and report `0`. If a signal interrupts the wait, every entry is `0`
+  and the error is `ok`, so a loop just waits again. An empty list is an error.
+- `poll_ready(rev) -> bool`: true for any bit set. Read the fd then; a read
+  returning `""` is the end. Linux reports end of file as POLLHUP without
+  POLLIN, so testing only for POLLIN hangs there.
+- `poll_closed(rev) -> bool`: the other end closed or the fd is in error
+  (POLLHUP, POLLERR or POLLNVAL).
+- `poll_in()`, `poll_err()`, `poll_hup()`, `poll_nval()`: the bit values.
+
+`examples/poll.simp` reads three children at once, times out on a silent
+pipe, and reaps each child with `proc_try_wait`.
 
 ## strings.simp
 

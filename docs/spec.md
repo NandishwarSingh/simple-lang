@@ -340,6 +340,13 @@ binary reads over a `str` (`BytesReader`: `u8`, `u16`/`u32`/`u64`/`i32`/`i64`/
 `f64` LE+BE, slices, `utf16le_to_str`), `env(name) -> (str, bool)`,
 `cwd() -> (str, error)`, and `make_temp_dir(prefix) -> (str, error)`.
 (Built-in `read_file`/`write_file` already keep binary bytes and embedded NULs.)
+`lib/poll.simp` waits on several fds at once: `poll_fds(fds, timeout_ms) ->
+(list int, error)` returns each fd's revents in order (`-1` waits for ever, a
+signal interruption returns all zeros with `ok`), and `poll_ready(rev)` says
+read now for any bit set, since Linux reports end of file as POLLHUP without
+POLLIN. `lib/process.simp`'s `proc_try_wait(pid) -> (bool, int, error)` reaps a
+child without blocking: `(false, -1)` while it runs, `(true, code)` once it
+has exited.
 
 ### Built-ins
 

@@ -1,0 +1,91 @@
+// poll.simp: wait on several file descriptors at once, over poll(2).
+//
+// poll_fds(fds, timeout_ms) blocks until at least one fd has something to
+// report or the timeout passes, and returns one revents value per fd, in the
+// same order. Use poll_ready(rev) to decide whether to read: at end of file
+// Linux reports POLLHUP without POLLIN (macOS sets both), so any bit set
+// means "read now", and a read returning "" is the end.
+//
+// The layout used (struct pollfd is int fd, short events, short revents;
+// POLLIN 1, POLLERR 8, POLLHUP 16, POLLNVAL 32; EINTR 4) is the same on macOS
+// and Linux, and both targets are little-endian, so events sits in the low
+// half of the second 32-bit word and revents in the high half. nfds is
+// passed as a 64-bit value; both ABIs read only the low 32 bits of it where
+// nfds_t is 32 bits wide.
+
+extern fn poll(fds: *u8, nfds: u64, timeout: i32) -> i32;
+extern fn malloc(size: u64) -> *u8;
+extern fn free(p: *u8);
+extern fn strerror(errnum: i32) -> *u8;
+
+fn poll_in() -> int { return 1; }
+fn poll_err() -> int { return 8; }
+fn poll_hup() -> int { return 16; }
+fn poll_nval() -> int { return 32; }
+
+// True when the fd should be read now: data, end of file, or an error the
+// read will report.
+fn poll_ready(rev: int) -> bool {
+    return rev != 0;
+}
+
+// True when the other end has closed (no more data will come after what is
+// already buffered).
+fn poll_closed(rev: int) -> bool {
+    return (rev & (16 | 8 | 32)) != 0;
+}
+
+fn poll_fail(code: int) -> error {
+    let mut detail = "";
+    unsafe {
+        let p = strerror(i32(code));
+        if (p != null) {
+            detail = cstr(p);
+        }
+    }
+    return fail("poll: " + detail + " (errno=" + str(code) + ")");
+}
+
+// Wait until one of `fds` is ready or `timeout_ms` passes (-1 waits for
+// ever, 0 just checks). Returns the revents of each fd, 0 for those with
+// nothing to report. A negative fd is skipped and always reports 0. If a
+// signal interrupts the wait, every entry is 0 and the error is ok, so a
+// loop around it simply waits again.
+fn poll_fds(fds: list int, timeout_ms: int) -> (list int, error) {
+    let n = len(fds);
+    let mut out = list int;
+    if (n == 0) {
+        return out, fail("poll: no fds given");
+    }
+    let mut rc = i32(0);
+    let mut err_code = 0;
+    unsafe {
+        let raw = malloc(u64(n * 8));
+        if (raw == null) {
+            return out, fail("poll: out of memory");
+        }
+        let words: *i32 = raw;
+        for (i in 0..n) {
+            *(words + 2 * i) = i32(fds[i]);
+            *(words + 2 * i + 1) = i32(1); // events = POLLIN, revents = 0
+        }
+        rc = poll(raw, u64(n), i32(timeout_ms));
+        if (rc < i32(0)) {
+            err_code = errno();
+        }
+        for (i in 0..n) {
+            let w = int(*(words + 2 * i + 1));
+            push(out, (w >> 16) & 65535);
+        }
+        free(raw);
+    }
+    if (rc < i32(0)) {
+        if (err_code == 4) {
+            let mut zeros = list int;
+            for (i in 0..n) { push(zeros, 0); }
+            return zeros, ok; // EINTR
+        }
+        return out, poll_fail(err_code);
+    }
+    return out, ok;
+}
