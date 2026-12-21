@@ -1,0 +1,55 @@
+// mcp.simp: a small MCP tool server with lib/mcp.simp. It offers two tools,
+// add and echo, and the library answers the rest of the protocol.
+// tests/stdin/mcp.txt plays a client: initialize, the initialized
+// notification, ping, tools/list, calls (good, bad arguments, unknown tool),
+// an unknown method, a line that isn't JSON and a blank line.
+// Claude Code can run it too: point an MCP config's "command" at the binary.
+import "../lib/mcp.simp";
+import "../lib/json.simp";
+
+fn num_arg(args: str, key: str) -> (int, bool) {
+    let (nodes, root, e) = json_parse(args);
+    if (e != ok) { return 0, false; }
+    let k = json_get_key(nodes, root, key);
+    if (k < 0 || json_kind(nodes, k) != json_kind_num()) { return 0, false; }
+    return int(json_num_raw(nodes, k)), true;
+}
+
+fn str_arg(args: str, key: str) -> (str, bool) {
+    let (nodes, root, e) = json_parse(args);
+    if (e != ok) { return "", false; }
+    let k = json_get_key(nodes, root, key);
+    if (k < 0 || json_kind(nodes, k) != json_kind_str()) { return "", false; }
+    return json_str_decoded(nodes, k), true;
+}
+
+fn main() -> int {
+    let mut tools = list McpTool;
+    push(tools, mcp_tool("add", "Add two integers and return the sum.",
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"integer\"}},\"required\":[\"a\",\"b\"]}"));
+    push(tools, mcp_tool("echo", "Return the text it was given.",
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}"));
+    let mut srv = mcp_server("simple-demo", "1.0.0", tools);
+    while (true) {
+        let (s2, call, more) = mcp_next(srv);
+        srv = s2;
+        if (!more) { break; }
+        if (call.tool == "add") {
+            let (a, ha) = num_arg(call.args, "a");
+            let (b, hb) = num_arg(call.args, "b");
+            if (!ha || !hb) {
+                let _e = mcp_reply_error(call, -32602, "add needs integers a and b");
+            } else {
+                let _e = mcp_reply(call, str(a + b), false);
+            }
+        } else if (call.tool == "echo") {
+            let (t, ht) = str_arg(call.args, "text");
+            if (!ht) {
+                let _e = mcp_reply(call, "echo needs a text argument", true);
+            } else {
+                let _e = mcp_reply(call, t, false);
+            }
+        }
+    }
+    return 0;
+}

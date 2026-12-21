@@ -335,6 +335,33 @@ There is no signal handler: the signal waits until the loop asks for it.
 Children started with `proc_spawn` don't inherit the held signals. See
 `examples/signal.simp`.
 
+## Tools for AI models with `lib/mcp.simp`
+
+MCP is how tools like Claude Code call programs: JSON messages, one per line,
+over the program's stdin and stdout. `lib/mcp.simp` speaks the protocol, and
+your program only answers the tool calls:
+
+```simp
+import "../lib/mcp.simp";
+
+fn main() -> int {
+    let mut tools = list McpTool;
+    push(tools, mcp_tool("echo", "Return the text it was given.",
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}"));
+    let mut srv = mcp_server("demo", "1.0.0", tools);
+    while (true) {
+        let (s2, call, more) = mcp_next(srv);
+        srv = s2;
+        if (!more) { break; }
+        let _e = mcp_reply(call, call.args, false);
+    }
+    return 0;
+}
+```
+
+Point an MCP config's `command` at the compiled program and Claude Code lists
+its tools and calls them. See `examples/mcp.simp`.
+
 ---
 
 **Next:** [Maps →](14-maps.md)

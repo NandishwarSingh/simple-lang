@@ -1,0 +1,12 @@
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"simple-demo","version":"1.0.0"}}}
+{"jsonrpc":"2.0","id":"p-1","result":{}}
+{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"add","description":"Add two integers and return the sum.","inputSchema":{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}},{"name":"echo","description":"Return the text it was given.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}]}}
+{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"42"}],"isError":false}}
+{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"café 😀 \"quoted\"\nnext line"}],"isError":false}}
+{"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"add needs integers a and b"}}
+{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"echo needs a text argument"}],"isError":true}}
+{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"Unknown tool: delete_everything"}}
+{"jsonrpc":"2.0","id":8,"error":{"code":-32601,"message":"Method not found: resources/list"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}
+{"jsonrpc":"2.0","id":9,"result":{"content":[{"type":"text","text":"0"}],"isError":false}}
+{"jsonrpc":"2.0","id":10,"result":{}}

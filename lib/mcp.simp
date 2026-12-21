@@ -1,0 +1,226 @@
+// mcp.simp: an MCP server over stdio (JSON-RPC 2.0, one message per line).
+//
+// The library answers the protocol itself (initialize, ping, tools/list,
+// notifications, malformed input, unknown methods) and hands the program
+// only the tool calls, which it answers with mcp_reply or mcp_reply_error.
+// Simple has no function values, so instead of registering handlers the
+// program runs the loop:
+//
+//     let mut srv = mcp_server("demo", "1.0", tools);
+//     while (true) {
+//         let (s2, call, more) = mcp_next(srv);
+//         srv = s2;
+//         if (!more) { break; }           // stdin closed
+//         if (call.tool == "add") { ... let _e = mcp_reply(call, text, false); }
+//     }
+//
+// A program that also watches other fds can poll stdin itself and use
+// mcp_feed and mcp_take instead of mcp_next.
+//
+// Replies are written straight to fd 1 with write(2), unbuffered, so they
+// reach the client at once. Don't print() to stdout in an MCP server: the
+// client reads stdout as protocol messages.
+
+import "json.simp";
+import "process.simp";
+import "strings.simp";
+
+struct McpTool {
+    name: str,
+    description: str,
+    schema: str,        // the input JSON Schema, as JSON text
+}
+
+struct McpServer {
+    name: str,
+    version: str,
+    tools: list McpTool,
+    inbuf: str,
+    eof: bool,
+}
+
+struct McpCall {
+    id: str,            // the request id exactly as the client sent it (JSON)
+    tool: str,
+    args: str,          // the arguments object as JSON text, "{}" if none
+}
+
+fn mcp_tool(name: str, description: str, schema: str) -> McpTool {
+    return McpTool { name: name, description: description, schema: schema };
+}
+
+fn mcp_server(name: str, version: str, tools: list McpTool) -> McpServer {
+    return McpServer { name: name, version: version, tools: tools, inbuf: "", eof: false };
+}
+
+fn mcp_no_call() -> McpCall {
+    return McpCall { id: "null", tool: "", args: "{}" };
+}
+
+fn mcp_send(line: str) -> error {
+    return fd_write(1, line + "\n");
+}
+
+fn mcp_result(id: str, result: str) -> error {
+    return mcp_send("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + result + "}");
+}
+
+fn mcp_error(id: str, code: int, message: str) -> error {
+    return mcp_send("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":" + str(code) +
+        ",\"message\":" + json_quote(message) + "}}");
+}
+
+// Answer a tool call with text. is_error marks a tool-level failure (the
+// call ran but failed), which the model sees, as MCP asks for.
+fn mcp_reply(call: McpCall, text: str, is_error: bool) -> error {
+    return mcp_result(call.id, "{\"content\":[{\"type\":\"text\",\"text\":" + json_quote(text) +
+        "}],\"isError\":" + str(is_error) + "}");
+}
+
+// Answer a tool call with a JSON-RPC error instead (bad arguments and the
+// like): code -32602 is "invalid params".
+fn mcp_reply_error(call: McpCall, code: int, message: str) -> error {
+    return mcp_error(call.id, code, message);
+}
+
+fn mcp_add_input(srv_in: McpServer, chunk: str) -> McpServer {
+    let mut srv = srv_in;
+    srv.inbuf = srv.inbuf + chunk;
+    return srv;
+}
+
+// Add bytes read from stdin. An empty chunk means stdin closed.
+fn mcp_feed(srv_in: McpServer, chunk: str) -> McpServer {
+    let mut srv = mcp_add_input(srv_in, chunk);
+    if (len(chunk) == 0) { srv.eof = true; }
+    return srv;
+}
+
+fn mcp_tools_json(srv: McpServer) -> str {
+    let mut parts = list str;
+    for (i in 0..len(srv.tools)) {
+        let t = srv.tools[i];
+        push(parts, "{\"name\":" + json_quote(t.name) + ",\"description\":" + json_quote(t.description) +
+            ",\"inputSchema\":" + t.schema + "}");
+    }
+    return "{\"tools\":[" + str_join(parts, ",") + "]}";
+}
+
+fn mcp_has_tool(srv: McpServer, name: str) -> bool {
+    for (i in 0..len(srv.tools)) {
+        if (srv.tools[i].name == name) { return true; }
+    }
+    return false;
+}
+
+// Handle one message line. Returns a tool call when the line is one.
+fn mcp_handle(srv: McpServer, line_in: str) -> (McpCall, bool) {
+    let line = str_trim(line_in);
+    if (len(line) == 0) { return mcp_no_call(), false; }
+    let (nodes, root, pe) = json_parse(line);
+    if (pe != ok || json_kind(nodes, root) != json_kind_object()) {
+        let _e = mcp_error("null", -32700, "Parse error");
+        return mcp_no_call(), false;
+    }
+    let id_idx = json_get_key(nodes, root, "id");
+    let m_idx = json_get_key(nodes, root, "method");
+    let has_id = id_idx >= 0 && json_kind(nodes, id_idx) != json_kind_null();
+    let mut id = "null";
+    if (has_id) { id = json_stringify(nodes, id_idx); }
+    if (m_idx < 0 || json_kind(nodes, m_idx) != json_kind_str()) {
+        // a response or junk; only a request with an id gets an answer
+        if (has_id) { let _e = mcp_error(id, -32600, "Invalid Request"); }
+        return mcp_no_call(), false;
+    }
+    let method = json_str_decoded(nodes, m_idx);
+    if (!has_id) {
+        return mcp_no_call(), false; // notifications, including notifications/initialized
+    }
+    let p_idx = json_get_key(nodes, root, "params");
+    if (method == "initialize") {
+        let mut version = "2025-06-18";
+        if (p_idx >= 0) {
+            let v_idx = json_get_key(nodes, p_idx, "protocolVersion");
+            if (v_idx >= 0 && json_kind(nodes, v_idx) == json_kind_str()) {
+                version = json_str_decoded(nodes, v_idx);
+            }
+        }
+        let _e = mcp_result(id, "{\"protocolVersion\":" + json_quote(version) +
+            ",\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":" +
+            json_quote(srv.name) + ",\"version\":" + json_quote(srv.version) + "}}");
+        return mcp_no_call(), false;
+    }
+    if (method == "ping") {
+        let _e = mcp_result(id, "{}");
+        return mcp_no_call(), false;
+    }
+    if (method == "tools/list") {
+        let _e = mcp_result(id, mcp_tools_json(srv));
+        return mcp_no_call(), false;
+    }
+    if (method == "tools/call") {
+        let mut name = "";
+        let mut args = "{}";
+        if (p_idx >= 0) {
+            let n_idx = json_get_key(nodes, p_idx, "name");
+            if (n_idx >= 0 && json_kind(nodes, n_idx) == json_kind_str()) {
+                name = json_str_decoded(nodes, n_idx);
+            }
+            let a_idx = json_get_key(nodes, p_idx, "arguments");
+            if (a_idx >= 0 && json_kind(nodes, a_idx) == json_kind_object()) {
+                args = json_stringify(nodes, a_idx);
+            }
+        }
+        if (!mcp_has_tool(srv, name)) {
+            let _e = mcp_error(id, -32602, "Unknown tool: " + name);
+            return mcp_no_call(), false;
+        }
+        return McpCall { id: id, tool: name, args: args }, true;
+    }
+    let _e = mcp_error(id, -32601, "Method not found: " + method);
+    return mcp_no_call(), false;
+}
+
+// Handle the complete lines buffered so far, up to the first tool call.
+// Returns that call with got = true, or got = false when the buffer holds no
+// more complete lines. Input left after the call stays buffered.
+fn mcp_take(srv_in: McpServer) -> (McpServer, McpCall, bool) {
+    let mut srv = srv_in;
+    while (true) {
+        let nl = str_find(srv.inbuf, "\n");
+        if (nl < 0) {
+            if (srv.eof && len(srv.inbuf) > 0) {
+                // a last line without a newline before EOF
+                let last = srv.inbuf;
+                srv.inbuf = "";
+                let (call, got) = mcp_handle(srv, last);
+                if (got) { return srv, call, true; }
+            }
+            return srv, mcp_no_call(), false;
+        }
+        let line = substr(srv.inbuf, 0, nl);
+        srv.inbuf = substr(srv.inbuf, nl + 1, len(srv.inbuf));
+        let (call, got) = mcp_handle(srv, line);
+        if (got) { return srv, call, true; }
+    }
+    return srv, mcp_no_call(), false;
+}
+
+// Block on stdin until the next tool call. more = false once stdin has
+// closed and everything buffered is handled.
+fn mcp_next(srv_in: McpServer) -> (McpServer, McpCall, bool) {
+    let mut srv = srv_in;
+    while (true) {
+        let (s2, call, got) = mcp_take(srv);
+        srv = s2;
+        if (got) { return srv, call, true; }
+        if (srv.eof) { return srv, mcp_no_call(), false; }
+        let (chunk, re) = fd_read(0, 65536);
+        if (re != ok) {
+            srv = mcp_feed(srv, "");
+        } else {
+            srv = mcp_feed(srv, chunk);
+        }
+    }
+    return srv, mcp_no_call(), false;
+}

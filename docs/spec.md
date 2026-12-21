@@ -353,6 +353,8 @@ handler: `signal_hold(sigs) -> error` blocks the signals (they stay pending
 instead of ending the process) and `signal_take(sigs) -> (int, error)` returns
 and consumes the first pending one, or `0`. `proc_spawn` starts every child
 with no signals blocked, so `kill -TERM` still works on children.
+`lib/mcp.simp` serves MCP over stdio: it answers the protocol and returns tool
+calls from `mcp_next(srv)`, which the program answers with `mcp_reply`.
 
 ### Built-ins
 

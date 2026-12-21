@@ -303,11 +303,16 @@ import "textkit/tally.simp" as freq;   // qualified: call freq.tally(...)
 Paths are relative to the importing file. There is one flat program; an
 imported function is called by its plain name unless you alias the import.
 
+`lib/mcp.simp` is an MCP server over stdio: build tools with `mcp_tool`, loop
+on `mcp_next(srv)` and answer each call with `mcp_reply(call, text, is_error)`
+(no function values, so the program dispatches on `call.tool`). Never print()
+to stdout in one.
+
 To write JSON, build it as a string and quote text with `json_quote(s)` from
 `lib/json.simp`; `json_str_decoded` reads any escape back, `\uXXXX` included.
 
 Bundled libraries live in `lib/` (`json.simp`, `strings.simp`, `process.simp`,
-`poll.simp`, `signal.simp`, `http.simp`, `sqlite.simp`, `sodium.simp`, `bytes.simp`). `lib/http.simp` wraps libcurl in
+`poll.simp`, `signal.simp`, `mcp.simp`, `http.simp`, `sqlite.simp`, `sodium.simp`, `bytes.simp`). `lib/http.simp` wraps libcurl in
 memory (`open_memstream`, flushed before reading) and requires `--link curl`;
 call `http_init()` once at startup. `lib/sqlite.simp` wraps libsqlite3 with
 opaque safe handles, no `sqlite3_exec` callbacks, length-preserving NUL-safe

@@ -63,6 +63,31 @@ and `cstr`).
 - Children start with no signals blocked (`POSIX_SPAWN_SETSIGMASK`), even
   when the parent holds some with `lib/signal.simp`.
 
+## mcp.simp
+
+An MCP server over stdio (JSON-RPC 2.0, one message per line), in safe Simple
+over `lib/json.simp` and `fd_read`/`fd_write`. The library answers the protocol
+itself (initialize, echoing the client's protocol version; ping; tools/list;
+notifications; parse errors as -32700, unknown methods as -32601, unknown
+tools as -32602) and hands the program only the tool calls.
+
+- `mcp_tool(name, description, schema_json) -> McpTool` and
+  `mcp_server(name, version, tools) -> McpServer`.
+- `mcp_next(srv) -> (McpServer, McpCall, bool)`: blocks on stdin until the next
+  tool call; `false` once stdin has closed. `McpCall` has `id` (the raw JSON
+  id), `tool`, and `args` (the arguments object as JSON text).
+- `mcp_reply(call, text, is_error) -> error`: a text result; `is_error` marks a
+  tool-level failure that the model sees. `mcp_reply_error(call, code, msg)`
+  answers with a JSON-RPC error instead.
+- `mcp_feed(srv, chunk)` and `mcp_take(srv) -> (McpServer, McpCall, bool)`: the
+  same without blocking, for a program that polls stdin with other fds.
+
+Simple has no function values, so the program runs the loop and dispatches on
+`call.tool`. Replies go straight to fd 1 unbuffered; don't `print()` in an MCP
+server, since the client reads stdout as protocol. `examples/mcp.simp` serves
+`add` and `echo`; Claude Code runs it with an MCP config whose `command` is the
+compiled binary.
+
 ## signal.simp
 
 Works on macOS and Linux. Stop cleanly on SIGTERM or SIGINT without a signal
