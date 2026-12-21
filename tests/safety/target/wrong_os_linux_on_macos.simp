@@ -1,0 +1,5 @@
+extern("linux") fn ioctl(fd: i32, req: u64, ..) -> i32;
+
+fn main() {
+    let _rc = ioctl(i32(0), u64(0));
+}

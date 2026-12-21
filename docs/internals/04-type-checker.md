@@ -116,6 +116,17 @@ imported file's names are usable directly, no `pub`.
   identifier, so these never collide with user names. Codegen emits and
   calls purely by `linkName`; sema rewrites every resolved call's
   `Expr::str` to it.
+- **Per-target externs & `target_os()` folding.** `analyze(prog, target)`
+  sets `targetOs_` via the shared `targetOsName(target)` helper (`"macos"`
+  or `"linux"`, matching codegen's `isApple_`). `target_os()` folds in
+  place to `ExprKind::StrLit`. In `StmtKind::If`, `evalTargetCond` folds
+  constant conditions built from `target_os()`, string literals, `==`/`!=`,
+  `!`, `&&`, and `||`; a folded `If` becomes a `StmtKind::Block` holding
+  only the live branch, so the dead branch is neither checked nor emitted.
+  `checkExternOs` runs on resolved calls and `&f` function references and
+  reports an error naming both the extern and its OS when `f.externOs`
+  differs from `targetOs_`. Cross-file extern declarations with the same
+  name must also agree on `externOs`.
 - **Resolution (`resolveFn`).** From the calling function's file:
   *unqualified* names see the caller's own file plus its plainly
   imported files; two visible candidates is an ambiguity error that

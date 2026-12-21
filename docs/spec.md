@@ -247,6 +247,16 @@ if (e != ok) { print(e.msg); return; }
 - No `?`/`try` propagation sugar; passing up is an explicit
   `if (e != ok) { return 0, fail(context + e.msg); }`.
 - `extern fn` cannot return multiple values (no C ABI story needed).
+- **Per-target externs & `target_os()`.** An extern may be tagged for one OS:
+  `extern("macos") fn clonefile(src: str, dst: str, flags: i32) -> i32;` or
+  `extern("linux") fn ioctl(fd: i32, req: u64, ..) -> i32;`. Unannotated
+  `extern fn` stays available on every OS. The built-in `target_os() -> str`
+  folds at compile time to `"macos"` or `"linux"` (matching `--target`, or
+  the host OS when unset). An `if` whose condition folds via `target_os()`
+  (`==`, `!=`, `!`, `&&`, `||`) drops its dead branch in the type checker
+  before codegen. Calling (or taking `&f` of) an OS-tagged extern from code
+  that can run on the current target is a compile error naming both the
+  extern and its target OS.
 - Representation: an error is a nullable ARC string (null = ok);
   multi-returns fill a caller-provided buffer laid out like a struct.
 

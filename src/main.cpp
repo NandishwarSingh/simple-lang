@@ -187,7 +187,7 @@ int main(int argc, char** argv) {
             }
         }
         activeFile = src;
-        analyze(prog);
+        analyze(prog, target);
         if (vecReport) {
             vectorReport(prog, std::cout);
             return 0;

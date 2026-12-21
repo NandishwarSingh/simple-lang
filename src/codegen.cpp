@@ -167,15 +167,7 @@ class Codegen {
 public:
     std::string run(Program& p, bool optimize, const std::string& target = "") {
         optimize_ = optimize;
-        if (!target.empty()) {
-            isApple_ = (target.find("apple") != std::string::npos);
-        } else {
-#ifdef __APPLE__
-            isApple_ = true;
-#else
-            isApple_ = false;
-#endif
-        }
+        isApple_ = targetIsApple(target);
         for (auto& d : p.structs) structs_[d.name] = &d;
         for (auto& f : p.funcs) fns_[f.linkName] = &f; // unique per program (v0.9)
         // extern declarations have no body: they are just names to call

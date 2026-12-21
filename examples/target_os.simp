@@ -1,0 +1,32 @@
+// Per-target extern declarations and compile-time target_os() folding.
+// On macOS, clonefile is declared for macOS only and guarded by target_os();
+// when cross-emitting for Linux (--target amd64_sysv), the macOS branch is
+// dropped before codegen so $clonefile never appears in the emitted QBE IR.
+
+extern("macos") fn clonefile(src: str, dst: str, flags: i32) -> i32;
+extern("linux") fn ioctl(fd: i32, req: u64, ..) -> i32;
+
+fn try_reflink_check(src: str, dst: str) -> bool {
+    if (target_os() == "macos") {
+        // Non-existent source returns non-zero without creating dst.
+        return clonefile(src, dst, i32(0)) == i32(0);
+    } else {
+        // Reachable only when targeting Linux; macOS branch drops it.
+        return ioctl(i32(-1), u64(0)) == i32(0);
+    }
+}
+
+fn os_label() -> str {
+    if (target_os() == "macos") {
+        return "macos";
+    }
+    return "linux";
+}
+
+fn main() {
+    let os = target_os();
+    print("is_valid_os=" + str(os == "macos" || os == "linux"));
+    print("matches_label=" + str(os == os_label()));
+    print("missing_clone_ok=" + str(!try_reflink_check("no-such-src", "no-such-dst")));
+    print("TARGET OS OK");
+}

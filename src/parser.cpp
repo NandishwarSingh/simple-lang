@@ -196,11 +196,20 @@ private:
         return f;
     }
 
-    // extern fn name(a: T, ...) -> T;   — implemented outside Simple (C)
+    // extern fn name(a: T, ...) -> T;          — available on every OS
+    // extern("macos") fn name(...) -> T;       — macOS only ("macos" | "linux")
     Function parseExtern() {
         Function f;
         f.isExtern = true;
         f.line = expect(Tok::KwExtern).line;
+        if (eat(Tok::LParen)) {
+            Token osTok = expect(Tok::StrLit, "target OS string (\"macos\" or \"linux\")");
+            if (osTok.text != "macos" && osTok.text != "linux")
+                err(osTok.line, "unknown extern target OS '" + osTok.text +
+                                "' (expected \"macos\" or \"linux\")");
+            f.externOs = osTok.text;
+            expect(Tok::RParen);
+        }
         expect(Tok::KwFn, "'fn' after 'extern'");
         f.name = expect(Tok::Ident, "function name").text;
         expect(Tok::LParen);

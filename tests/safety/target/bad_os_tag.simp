@@ -1,0 +1,5 @@
+extern("windows") fn win_only() -> i32;
+
+fn main() {
+    let _rc = win_only();
+}

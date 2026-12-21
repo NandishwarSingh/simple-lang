@@ -87,6 +87,24 @@ fn main() {
 whole feature — and it means every C library on your machine is
 available today, including the operating system's own APIs.
 
+When a C function only exists on one OS, mark it with `extern("macos")`
+or `extern("linux")` and branch on the compile-time `target_os()`:
+
+```simp
+extern("macos") fn clonefile(src: str, dst: str, flags: i32) -> i32;
+extern("linux") fn ioctl(fd: i32, req: u64, ..) -> i32;
+
+fn os_name() -> str {
+    if (target_os() == "macos") { return "macos"; }
+    return "linux";
+}
+```
+
+`target_os()` folds to a string constant during type checking, the dead
+branch is dropped before codegen (so `clonefile` is never referenced when
+building for Linux), and calling an extern tagged for another OS outside
+a folded dead branch fails to compile with an error naming both.
+
 ## `unsafe` and raw pointers
 
 Some things can't be proven safe. Reading a device register, walking

@@ -1,0 +1,5 @@
+extern("macos") fn clonefile(src: str, dst: str, flags: i32) -> i32;
+
+fn main() {
+    let _rc = clonefile("a", "b", i32(0));
+}

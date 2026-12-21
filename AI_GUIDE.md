@@ -315,6 +315,10 @@ fn main() {
 }
 ```
 After a failed extern call, `errno()` (inside `unsafe`) gives C's errno.
+For OS-specific C functions, tag the extern with `extern("macos")` or
+`extern("linux")` and guard calls with `if (target_os() == "macos") { ... } else { ... }`:
+`target_os()` folds at compile time, the dead branch is dropped before codegen,
+and calling a wrong-OS extern outside a folded dead branch is a compile error.
 To hand C a callback, `&f` inside `unsafe` gives a function's address; `f` may
 take and return only 32/64-bit ints, floats and pointers (no `str`, `bool`, lists).
 Inside `unsafe`, `str_from(p, n)` copies `n` bytes and `cstr(p)` copies up to NUL from a `*u8` into a `str`.

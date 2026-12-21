@@ -379,7 +379,10 @@ translation units that disagree (symptom: `dying: no match for call(w)`).
   `Deref` treats the pointer value as an address (so it works as both
   rvalue and assignment target), and `+`/`-` scale by the pointee size.
 - **`extern fn`** declarations generate no body; variadic calls insert
-  QBE's `...` marker at the right argument position.
+  QBE's `...` marker at the right argument position. Target OS detection
+  shares `targetIsApple(target)` from `ast.hpp` with sema; dead branches
+  of folded `target_os()` `if` statements are already dropped before
+  codegen, so OS-tagged externs from another OS never appear in the QBE IR.
 - **Large copies call `memcpy`** above 128 bytes (`emitCopy`). QBE's
   `blit` unrolls into load/store pairs with no size cap — a 320 KB array
   copy became ~160k instructions and OOM-killed the compiler.

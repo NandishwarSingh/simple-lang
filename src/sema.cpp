@@ -1,6 +1,7 @@
 #include "sema.hpp"
 #include "diag.hpp"
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -39,7 +40,8 @@ struct VarInfo {
 
 class Sema {
 public:
-    void run(Program& p) {
+    void run(Program& p, const std::string& target = "") {
+        targetOs_ = targetOsName(target);
         try {
             runImpl(p);
         } catch (CompileError& e) {
@@ -112,7 +114,7 @@ private:
                 f.name == "tcp_accept" || f.name == "tcp_port" ||
                 f.name == "net_send" || f.name == "net_recv" || f.name == "net_close" ||
                 f.name == "append_file" || f.name == "list_dir" ||
-                f.name == "chr" || f.name == "sort")
+                f.name == "chr" || f.name == "sort" || f.name == "target_os")
                 err(f.line, "'" + f.name + "' is a built-in function and cannot be redefined");
             for (Function* g : fns_[f.name]) {
                 if (g->fileId == f.fileId)
@@ -124,6 +126,9 @@ private:
                     g->params.size() != f.params.size())
                     err(f.line, "extern '" + f.name + "' is declared elsewhere with a "
                                 "different signature");
+                if (g->isExtern && f.isExtern && g->externOs != f.externOs)
+                    err(f.line, "extern '" + f.name + "' is declared elsewhere for a "
+                                "different target OS");
             }
             fns_[f.name].push_back(&f);
         }
@@ -158,6 +163,51 @@ private:
     std::unordered_map<std::string, StructDecl*> structs_;
     std::unordered_map<std::string, std::vector<Function*>> fns_;
     std::unordered_map<std::string, Function*> byLink_;
+    std::string targetOs_ = "linux";
+
+    void checkExternOs(const Function& f, int line) {
+        if (f.isExtern && !f.externOs.empty() && f.externOs != targetOs_)
+            err(line, "cannot call extern '" + f.name + "' (marked for \"" +
+                      f.externOs + "\") when targeting \"" + targetOs_ + "\"");
+    }
+
+    std::optional<std::string> evalTargetStr(const Expr& e) const {
+        if (e.kind == ExprKind::StrLit) return e.str;
+        if (e.kind == ExprKind::Call && e.qual.empty() &&
+            e.str == "target_os" && e.args.empty())
+            return targetOs_;
+        return std::nullopt;
+    }
+
+    std::optional<bool> evalTargetCond(const Expr& e) const {
+        if (e.kind == ExprKind::BoolLit) return e.ival != 0;
+        if (e.kind == ExprKind::Unary && e.op == Tok::Bang && e.lhs) {
+            auto v = evalTargetCond(*e.lhs);
+            if (v) return !*v;
+            return std::nullopt;
+        }
+        if (e.kind == ExprKind::Binary && e.lhs && e.rhs) {
+            if (e.op == Tok::EqEq || e.op == Tok::NotEq) {
+                auto ls = evalTargetStr(*e.lhs);
+                auto rs = evalTargetStr(*e.rhs);
+                if (ls && rs)
+                    return e.op == Tok::EqEq ? (*ls == *rs) : (*ls != *rs);
+            }
+            if (e.op == Tok::AndAnd) {
+                auto lv = evalTargetCond(*e.lhs);
+                if (lv && !*lv) return false;
+                auto rv = evalTargetCond(*e.rhs);
+                if (lv && rv) return *lv && *rv;
+            }
+            if (e.op == Tok::OrOr) {
+                auto lv = evalTargetCond(*e.lhs);
+                if (lv && *lv) return true;
+                auto rv = evalTargetCond(*e.rhs);
+                if (lv && rv) return *lv || *rv;
+            }
+        }
+        return std::nullopt;
+    }
     const std::vector<SourceFile>* files_ = nullptr;
     std::vector<std::vector<int>> plainImports_; // per file: plainly imported fileIds
     std::vector<std::map<std::string, int>> aliasTo_; // per file: alias -> fileId
@@ -520,6 +570,18 @@ private:
             }
             break;
         case StmtKind::If:
+            if (auto cv = evalTargetCond(*s.expr)) {
+                // Constant target_os() guard: drop the dead branch before codegen
+                // so wrong-OS externs inside it are neither checked nor emitted.
+                s.kind = StmtKind::Block;
+                s.expr.reset();
+                if (!*cv) s.body = std::move(s.elseBody);
+                s.elseBody.clear();
+                scopes_.emplace_back();
+                checkStmts(s.body);
+                scopes_.pop_back();
+                break;
+            }
             checkCond(s);
             scopes_.emplace_back();
             checkStmts(s.body);
@@ -576,7 +638,7 @@ private:
                 call.str == "tcp_accept" || call.str == "tcp_port" ||
                 call.str == "net_send" || call.str == "net_recv" || call.str == "net_close" ||
                 call.str == "append_file" || call.str == "list_dir" ||
-                call.str == "chr" || call.str == "sort")
+                call.str == "chr" || call.str == "sort" || call.str == "target_os")
                 err(s.line, "cannot spawn built-in functions");
             checkExpr(call);
             Function* f = byLink_.at(call.str);
@@ -679,6 +741,7 @@ private:
             if (e.lhs->kind == ExprKind::Var && e.lhs->qual.empty() &&
                 !lookup(e.lhs->str)) {
                 if (Function* f = resolveFn(e.lhs->str, "", e.line)) {
+                    checkExternOs(*f, e.line);
                     checkCallable(*f, e.line);
                     e.fnRef = true;
                     e.str = f->linkName;
@@ -1196,6 +1259,15 @@ private:
                 break;
             }
             // ---- IO builtins (v0.85) ----
+            if (e.qual.empty() && e.str == "target_os") {
+                if (!e.args.empty()) err(e.line, "target_os takes no arguments");
+                e.kind = ExprKind::StrLit;
+                e.str = targetOs_;
+                e.qual.clear();
+                e.args.clear();
+                e.type = {TypeKind::Str};
+                break;
+            }
             if (e.qual.empty() && e.str == "argc") {
                 if (!e.args.empty()) err(e.line, "argc takes no arguments");
                 e.type = intType();
@@ -1271,6 +1343,7 @@ private:
             Function* f = resolveFn(e.str, e.qual, e.line);
             if (!f)
                 err(e.line, "call to undefined function '" + e.str + "'");
+            checkExternOs(*f, e.line);
             if (f->variadic ? e.args.size() < f->params.size()
                             : e.args.size() != f->params.size())
                 err(e.line, "'" + e.str + "' takes " +
@@ -1314,6 +1387,6 @@ private:
 
 } // namespace
 
-void analyze(Program& prog) {
-    Sema().run(prog);
+void analyze(Program& prog, const std::string& target) {
+    Sema().run(prog, target);
 }

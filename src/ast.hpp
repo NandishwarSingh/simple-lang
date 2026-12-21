@@ -163,7 +163,23 @@ struct Function {
     int line = 0;
     bool isExtern = false;  // `extern fn` — declared elsewhere (C), no body
     bool variadic = false;  // extern only: trailing `...`
+    std::string externOs;   // extern only: "macos", "linux", or "" (any OS)
 };
+
+// Shared target-OS classification used by both sema and codegen.
+inline bool targetIsApple(const std::string& target) {
+    if (!target.empty())
+        return target.find("apple") != std::string::npos;
+#ifdef __APPLE__
+    return true;
+#else
+    return false;
+#endif
+}
+
+inline std::string targetOsName(const std::string& target) {
+    return targetIsApple(target) ? "macos" : "linux";
+}
 
 // v0.9 modules: `import "file.simp";` makes that file's names usable here
 // unqualified; `import "file.simp" as x;` makes them usable as `x.name(...)`.
