@@ -339,7 +339,7 @@ handles, `SQLITE_TRANSIENT` + explicit byte lengths so embedded NULs survive,
 requires `--link sodium` (with Homebrew `--libdir` on macOS).
 `lib/bytes.simp` needs no extra `--link` flags and provides bounds-checked
 binary reads over a `str` (`BytesReader`: `u8`, `u16`/`u32`/`u64`/`i32`/`i64`/
-`f64` LE+BE, slices, `utf16le_to_str`), `env(name) -> (str, bool)`,
+`f64` LE+BE, slices, `utf16le_to_str`), `env(name) -> (str, bool)`, `env_list()`,
 `cwd() -> (str, error)`, and `make_temp_dir(prefix) -> (str, error)`.
 (Built-in `read_file`/`write_file` already keep binary bytes and embedded NULs.)
 `lib/poll.simp` waits on several fds at once: `poll_fds(fds, timeout_ms) ->

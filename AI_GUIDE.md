@@ -328,7 +328,7 @@ SHA-256, keyed/unkeyed BLAKE2b `generichash`, `random_bytes`, `ct_equal`, hex
 helpers) with exact byte-length checks and requires `--link sodium`.
 `lib/bytes.simp` (no extra `--link`) provides a
 bounds-checked `BytesReader` (`u8`, `u16`/`u32`/`u64`/`i32`/`i64`/`f64` LE+BE,
-slices, `utf16le_to_str`), `env(name) -> (str, bool)`, `cwd() -> (str, error)`,
+slices, `utf16le_to_str`), `env(name) -> (str, bool)`, `env_list() -> list str`, `cwd() -> (str, error)`,
 and `make_temp_dir(prefix) -> (str, error)` (`read_file`/`write_file` already
 keep NULs and exact byte lengths). `lib/poll.simp` (no extra `--link`) waits on
 several fds: `poll_fds(fds, timeout_ms) -> (list int, error)` gives revents per

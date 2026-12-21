@@ -297,7 +297,8 @@ separate `read_file_bytes` / `write_file_bytes` functions are needed.
   `read_lp_u16_le`, `read_lp_u32_le`.
 - Text: `utf8_encode_cp(cp)`, `utf16le_to_str(data) -> (str, error)` (handles
   surrogate pairs; rejects odd lengths; replaces lone surrogates with U+FFFD).
-- OS helpers: `env(name) -> (str, bool)`, `cwd() -> (str, error)`, and
+- OS helpers: `env(name) -> (str, bool)`, `env_list() -> list str` (the whole environment as
+`NAME=value`, for handing it to a child, since nothing is inherited implicitly), `cwd() -> (str, error)`, and
   `make_temp_dir(prefix) -> (str, error)` (mode 0700 via `mkdtemp` under
   `$TMPDIR`, `/tmp`, or `build/`).
 

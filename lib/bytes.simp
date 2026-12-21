@@ -12,6 +12,7 @@
 // Callers never need `unsafe` or raw pointers.
 
 extern fn getenv(name: str) -> *u8;
+extern("macos") fn _NSGetEnviron() -> ***u8;
 extern fn getcwd(buf: *u8, size: u64) -> *u8;
 extern fn mkdtemp(template: *u8) -> *u8;
 extern fn malloc(size: u64) -> *u8;
@@ -283,6 +284,39 @@ fn utf16le_to_str(data: str) -> (str, error) {
 
 // Returns (value, true) if environment variable `name` is set (even if empty),
 // or ("", false) if unset.
+// Every variable in this program's environment, as "NAME=value" strings,
+// in the order the C library keeps them. Simple never passes the
+// environment to a child on its own, so a program that starts another one
+// with the whole environment builds the list from this.
+fn env_list() -> list str {
+    let mut out = list str;
+    if (target_os() == "linux") {
+        // NUL-separated NAME=value entries
+        let (raw, e) = read_file("/proc/self/environ");
+        if (e != ok) { return out; }
+        let mut start = 0;
+        for (i in 0..len(raw)) {
+            if (raw[i] == 0) {
+                if (i > start) { push(out, substr(raw, start, i)); }
+                start = i + 1;
+            }
+        }
+        if (len(raw) > start) { push(out, substr(raw, start, len(raw))); }
+        return out;
+    }
+    if (target_os() == "macos") {
+        unsafe {
+            let envp = *_NSGetEnviron();
+            let mut i = 0;
+            while (*(envp + i) != null) {
+                push(out, cstr(*(envp + i)));
+                i = i + 1;
+            }
+        }
+    }
+    return out;
+}
+
 fn env(name: str) -> (str, bool) {
     let mut val = "";
     let mut found = false;

@@ -13,4 +13,5 @@ PASS env
 PASS cwd
 PASS make_temp_dir
 PASS file_nul_roundtrip
+PASS env_list
 BYTES OK

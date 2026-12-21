@@ -161,6 +161,19 @@ fn main() -> int {
         let _d = rmdir(tdir);
     }
 
+    // env_list: the whole environment, HOME among it, every entry NAME=value
+    let all_env = env_list();
+    let (home_v, has_home_v) = env("HOME");
+    let mut saw_home = false;
+    let mut all_have_eq = true;
+    for (i in 0..len(all_env)) {
+        if (all_env[i] == "HOME=" + home_v) { saw_home = true; }
+        let mut eq = false;
+        for (k in 0..len(all_env[i])) { if (all_env[i][k] == '=') { eq = true; } }
+        if (!eq) { all_have_eq = false; }
+    }
+    good = check("env_list", has_home_v && saw_home && len(all_env) > 0 && all_have_eq) && good;
+
     if (good) {
         print("BYTES OK");
         return 0;
