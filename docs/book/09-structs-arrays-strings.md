@@ -89,6 +89,23 @@ In Java or Python, `b` and `a` would secretly point at the same array, and
 mutating one would change the other — a legendary source of bugs. In
 Simple, what you see is what exists. Two names never share mutable data.
 
+## Lists and `sort`
+
+Growable lists (`list T`) follow the same value semantics using
+copy-on-write under the hood. To sort a mutable `list int`, `list float`,
+or `list str` in place in ascending order, call `sort(xs)`:
+
+```simp
+let mut nums = list int;
+push(nums, 30);
+push(nums, 10);
+push(nums, 20);
+sort(nums);   // [10, 20, 30] — stable, O(n log n)
+```
+
+`sort` uses a stable merge sort, so equal items stay in their original
+order, and sorting a copy leaves the original untouched.
+
 ## Strings, for real this time
 
 Strings are now values you can build and inspect:

@@ -353,6 +353,14 @@ user code, so `lib/json.simp` has no `unsafe` at all. See `lib/README.md`.
   only (excluding `"."` and `".."`), sorted bytewise with `qsort` + `strcmp`
   so output is identical across OSes (`struct dirent.d_name` offset is
   target-aware: 21 on macOS, 19 on Linux).
+- `sort(xs)` — safe in-place ascending sort for mutable `list int`,
+  `list float`, or `list str` (returns nothing). Guaranteed stable and
+  O(n log n) via an iterative bottom-up merge sort in the runtime with a
+  single temporary scratch buffer (never `qsort`). Respects copy-on-write
+  value semantics (`simple_list_unique` runs first). Strings compare
+  bytewise over length-prefixed bytes via `memcmp` (NUL-safe, unsigned
+  byte order). Empty and single-element lists return immediately without
+  allocating.
 
 ---
 

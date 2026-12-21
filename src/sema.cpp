@@ -112,7 +112,7 @@ private:
                 f.name == "tcp_accept" || f.name == "tcp_port" ||
                 f.name == "net_send" || f.name == "net_recv" || f.name == "net_close" ||
                 f.name == "append_file" || f.name == "list_dir" ||
-                f.name == "chr")
+                f.name == "chr" || f.name == "sort")
                 err(f.line, "'" + f.name + "' is a built-in function and cannot be redefined");
             for (Function* g : fns_[f.name]) {
                 if (g->fileId == f.fileId)
@@ -576,7 +576,7 @@ private:
                 call.str == "tcp_accept" || call.str == "tcp_port" ||
                 call.str == "net_send" || call.str == "net_recv" || call.str == "net_close" ||
                 call.str == "append_file" || call.str == "list_dir" ||
-                call.str == "chr")
+                call.str == "chr" || call.str == "sort")
                 err(s.line, "cannot spawn built-in functions");
             checkExpr(call);
             Function* f = byLink_.at(call.str);
@@ -1168,6 +1168,22 @@ private:
                     err(e.args[0]->line, "pop needs a list, got " + tn(lt));
                 mustBeMutableList(*e.args[0]);
                 e.type = *lt.elem;   // returns the removed element
+                break;
+            }
+            if (e.qual.empty() && e.str == "sort") {
+                if (e.args.size() != 1) err(e.line, "sort takes one list: sort(xs)");
+                Type lt = checkExpr(*e.args[0]);
+                if (lt.kind != TypeKind::List)
+                    err(e.args[0]->line, "sort needs a list, got " + tn(lt));
+                mustBeMutableList(*e.args[0]);
+                const Type& et = *lt.elem;
+                bool isInt64 = et.kind == TypeKind::Int && et.bits == 64 && !et.uns;
+                bool isF64 = et.kind == TypeKind::Float && et.bits == 64;
+                bool isStr = et.kind == TypeKind::Str;
+                if (!isInt64 && !isF64 && !isStr)
+                    err(e.args[0]->line,
+                        "sort supports list int, list float, and list str, got " + tn(lt));
+                e.type = {TypeKind::Void};
                 break;
             }
             if (e.qual.empty() && e.str == "fail") {

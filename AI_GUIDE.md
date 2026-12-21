@@ -25,7 +25,7 @@ r.area()                                          // ❌ no methods exist
 
 **R2 — Operations on collections are free functions, not methods.**
 ```simp
-push(xs, 3);   len(xs);   pop(xs);   has(m, k);   del(m, k)   // ✅
+push(xs, 3);   len(xs);   pop(xs);   sort(xs);   has(m, k);   del(m, k)   // ✅
 xs.push(3);    xs.len();  m.has(k);                            // ❌
 ```
 
@@ -209,6 +209,7 @@ Bounds are checked at runtime; an out-of-range index stops the program.
 ```simp
 let mut xs = list int;      // empty list
 push(xs, 10);               // append
+sort(xs);                   // in-place, ascending, stable O(n log n) (int/float/str)
 let last = pop(xs);         // remove & return last
 let n = len(xs);
 let v = xs[0];   xs[0] = 99;

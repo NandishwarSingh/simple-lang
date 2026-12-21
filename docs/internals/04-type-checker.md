@@ -201,3 +201,10 @@ built-in registered in both built-in guards (redefine and spawn) and
 checked right after `substr`: one argument, coerced to a strict 64-bit
 signed `int` exactly like `str_from`'s length, result `str`. The 0..255
 range is a *runtime* check, so no new type-level error exists.
+
+## List sorting (`sort`)
+
+`sort` is a safe built-in registered in both the redefine and spawn
+guards, checked right after `pop`: one argument, must be a `TypeKind::List`
+passing `mustBeMutableList`, with element type strictly `int` (signed
+64-bit), `float` (64-bit), or `str`. Returns `TypeKind::Void`.

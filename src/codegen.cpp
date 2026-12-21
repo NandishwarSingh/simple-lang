@@ -431,6 +431,152 @@ public:
                    "\tcall $memcpy(l %q, l %b, l %lb1)\n"
                    "\tret %p\n}\n";
         }
+        if (needSort_) {
+            // Iterative bottom-up stable merge sort (O(n log n), no recursion,
+            // single scratch allocation freed before return). Taking the right
+            // element ONLY when right < left guarantees stability.
+            auto emitMergeSort = [&](const char* fnName, const std::string& cmpRightLtLeft) {
+                mod << "function $" << fnName << "(l %data, l %n) {\n@start\n"
+                       "\t%le1 =w cslel %n, 1\n"
+                       "\tjnz %le1, @ret, @init\n"
+                       "@init\n"
+                       "\t%bytes =l mul %n, 8\n"
+                       "\t%buf =l call $malloc(l %bytes)\n"
+                       "\t%srcp =l alloc8 8\n\tstorel %data, %srcp\n"
+                       "\t%dstp =l alloc8 8\n\tstorel %buf, %dstp\n"
+                       "\t%wp =l alloc8 8\n\tstorel 1, %wp\n"
+                       "\t%lp =l alloc8 8\n"
+                       "\t%ip =l alloc8 8\n"
+                       "\t%jp =l alloc8 8\n"
+                       "\t%kp =l alloc8 8\n"
+                       "\t%mp =l alloc8 8\n"
+                       "\t%ep =l alloc8 8\n"
+                       "\t%trp =l alloc4 4\n"
+                       "@pass\n"
+                       "\t%w =l loadl %wp\n"
+                       "\t%done =w csgel %w, %n\n"
+                       "\tjnz %done, @finish, @pass_go\n"
+                       "@pass_go\n"
+                       "\tstorel 0, %lp\n"
+                       "\t%src =l loadl %srcp\n"
+                       "\t%dst =l loadl %dstp\n"
+                       "@run\n"
+                       "\t%left =l loadl %lp\n"
+                       "\t%rdone =w csgel %left, %n\n"
+                       "\tjnz %rdone, @swap, @run_go\n"
+                       "@run_go\n"
+                       "\t%m0 =l add %left, %w\n"
+                       "\t%mgt =w csgtl %m0, %n\n"
+                       "\tjnz %mgt, @mclamp, @mkeep\n"
+                       "@mclamp\n\tstorel %n, %mp\n\tjmp @calc_end\n"
+                       "@mkeep\n\tstorel %m0, %mp\n"
+                       "@calc_end\n"
+                       "\t%mid =l loadl %mp\n"
+                       "\t%e0 =l add %mid, %w\n"
+                       "\t%egt =w csgtl %e0, %n\n"
+                       "\tjnz %egt, @eclamp, @ekeep\n"
+                       "@eclamp\n\tstorel %n, %ep\n\tjmp @check_tail\n"
+                       "@ekeep\n\tstorel %e0, %ep\n"
+                       "@check_tail\n"
+                       "\t%end =l loadl %ep\n"
+                       "\t%single =w csgel %mid, %end\n"
+                       "\tjnz %single, @copy_run, @merge_init\n"
+                       "@copy_run\n"
+                       "\t%loffs =l mul %left, 8\n"
+                       "\t%cs =l add %src, %loffs\n"
+                       "\t%cd =l add %dst, %loffs\n"
+                       "\t%ccnt =l sub %end, %left\n"
+                       "\t%cbytes =l mul %ccnt, 8\n"
+                       "\tcall $memcpy(l %cd, l %cs, l %cbytes)\n"
+                       "\tjmp @next_run\n"
+                       "@merge_init\n"
+                       "\tstorel %left, %ip\n"
+                       "\tstorel %mid, %jp\n"
+                       "\tstorel %left, %kp\n"
+                       "@mloop\n"
+                       "\t%i =l loadl %ip\n"
+                       "\t%j =l loadl %jp\n"
+                       "\t%il =w csltl %i, %mid\n"
+                       "\tjnz %il, @chk_j, @tail_r\n"
+                       "@chk_j\n"
+                       "\t%jl =w csltl %j, %end\n"
+                       "\tjnz %jl, @cmp, @tail_l\n"
+                       "@cmp\n"
+                       "\t%ioff =l mul %i, 8\n\t%ia =l add %src, %ioff\n\t%lv =l loadl %ia\n"
+                       "\t%joff =l mul %j, 8\n\t%ja =l add %src, %joff\n\t%rv =l loadl %ja\n"
+                    << cmpRightLtLeft
+                    << "\t%tr =w loadw %trp\n"
+                       "\tjnz %tr, @take_r, @take_l\n"
+                       "@take_l\n"
+                       "\t%kl =l loadl %kp\n"
+                       "\t%klo =l mul %kl, 8\n\t%kld =l add %dst, %klo\n"
+                       "\tstorel %lv, %kld\n"
+                       "\t%i1 =l add %i, 1\n\tstorel %i1, %ip\n"
+                       "\t%kl1 =l add %kl, 1\n\tstorel %kl1, %kp\n"
+                       "\tjmp @mloop\n"
+                       "@take_r\n"
+                       "\t%kr =l loadl %kp\n"
+                       "\t%kro =l mul %kr, 8\n\t%krd =l add %dst, %kro\n"
+                       "\tstorel %rv, %krd\n"
+                       "\t%j1 =l add %j, 1\n\tstorel %j1, %jp\n"
+                       "\t%kr1 =l add %kr, 1\n\tstorel %kr1, %kp\n"
+                       "\tjmp @mloop\n"
+                       "@tail_l\n"
+                       "\t%tl_n =l sub %mid, %i\n"
+                       "\t%tl_b =l mul %tl_n, 8\n"
+                       "\t%tl_k =l loadl %kp\n"
+                       "\t%tl_so =l mul %i, 8\n\t%tl_s =l add %src, %tl_so\n"
+                       "\t%tl_do =l mul %tl_k, 8\n\t%tl_d =l add %dst, %tl_do\n"
+                       "\tcall $memcpy(l %tl_d, l %tl_s, l %tl_b)\n"
+                       "\tjmp @next_run\n"
+                       "@tail_r\n"
+                       "\t%tr_n =l sub %end, %j\n"
+                       "\t%tr_b =l mul %tr_n, 8\n"
+                       "\t%tr_k =l loadl %kp\n"
+                       "\t%tr_so =l mul %j, 8\n\t%tr_s =l add %src, %tr_so\n"
+                       "\t%tr_do =l mul %tr_k, 8\n\t%tr_d =l add %dst, %tr_do\n"
+                       "\tcall $memcpy(l %tr_d, l %tr_s, l %tr_b)\n"
+                       "@next_run\n"
+                       "\t%step =l mul %w, 2\n"
+                       "\t%nl =l add %left, %step\n"
+                       "\tstorel %nl, %lp\n"
+                       "\tjmp @run\n"
+                       "@swap\n"
+                       "\tstorel %dst, %srcp\n"
+                       "\tstorel %src, %dstp\n"
+                       "\t%w2 =l mul %w, 2\n"
+                       "\tstorel %w2, %wp\n"
+                       "\tjmp @pass\n"
+                       "@finish\n"
+                       "\t%fsrc =l loadl %srcp\n"
+                       "\t%need_cp =w cnel %fsrc, %data\n"
+                       "\tjnz %need_cp, @copy_back, @free_buf\n"
+                       "@copy_back\n"
+                       "\tcall $memcpy(l %data, l %fsrc, l %bytes)\n"
+                       "@free_buf\n"
+                       "\tcall $free(l %buf)\n"
+                       "@ret\n"
+                       "\tret\n}\n";
+            };
+            emitMergeSort("simple_sort_int",
+                          "\t%tr0 =w csltl %rv, %lv\n\tstorew %tr0, %trp\n");
+            emitMergeSort("simple_sort_float",
+                          "\t%lf =d cast %lv\n\t%rf =d cast %rv\n\t%tr0 =w cltd %rf, %lf\n\tstorew %tr0, %trp\n");
+            // NUL-safe unsigned-byte lexicographical compare over length-prefixed str.
+            emitMergeSort("simple_sort_str",
+                          "\t%lap =l sub %lv, 8\n\t%la =l loadl %lap\n"
+                          "\t%lbp =l sub %rv, 8\n\t%lb =l loadl %lbp\n"
+                          "\t%lsh =w csltl %lb, %la\n"
+                          "\tjnz %lsh, @sm_b, @sm_a\n"
+                          "@sm_b\n\t%mc_b =w call $memcmp(l %rv, l %lv, l %lb)\n"
+                          "\t%nz_b =w cnew %mc_b, 0\n"
+                          "\tjnz %nz_b, @sm_bnz, @sm_bt\n"
+                          "@sm_bnz\n\t%tr_b1 =w csltw %mc_b, 0\n\tstorew %tr_b1, %trp\n\tjmp @sm_end\n"
+                          "@sm_bt\n\tstorew 1, %trp\n\tjmp @sm_end\n"
+                          "@sm_a\n\t%mc_a =w call $memcmp(l %rv, l %lv, l %la)\n"
+                          "\t%tr_a =w csltw %mc_a, 0\n\tstorew %tr_a, %trp\n"
+                          "@sm_end\n");
+        }
         if (needStrEq_) {
             // content equality over the *length-prefixed* bytes. strcmp would
             // stop at an embedded NUL (a str may hold any byte via '\\0',
@@ -1424,6 +1570,7 @@ private:
     bool needChan_ = false, needStrCopy_ = false, needStrMove_ = false;
     bool needErr_ = false, needIo_ = false, needMap_ = false;
     bool needList_ = false;
+    bool needSort_ = false;
     bool needSubstr_ = false, needIntToStr_ = false, needStrToInt_ = false;
     bool needFloatToStr_ = false, needChr_ = false;
     bool needCBytes_ = false;
@@ -5154,6 +5301,33 @@ private:
             std::string r = loadScalar(src, elemT);
             if (isRcScalar(elemT)) pushTemp(r, elemT);
             return r;
+        }
+        if (e.str == "sort") {
+            needList_ = true;
+            needSort_ = true;
+            Expr& lst = *e.args[0];
+            const Type& elemT = *lst.type.elem;
+            std::string slot = genPlace(lst);
+            std::string rf = typeHasRc(elemT) ? listElemRetain(lst.type) : "0";
+            std::string df = typeHasRc(elemT) ? listElemDtor(lst.type) : "0";
+            std::string h = newTmp();
+            emit(h + " =l loadl " + slot);
+            std::string h2 = newTmp();
+            emit(h2 + " =l call $simple_list_unique(l " + h + ", l " + rf + ", l " + df + ")");
+            emit("storel " + h2 + ", " + slot);
+            std::string lenp = newTmp();
+            emit(lenp + " =l add " + h2 + ", 8");
+            std::string len = newTmp();
+            emit(len + " =l loadl " + lenp);
+            std::string dp = newTmp();
+            emit(dp + " =l add " + h2 + ", 32");
+            std::string data = newTmp();
+            emit(data + " =l loadl " + dp);
+            const char* fn = elemT.kind == TypeKind::Int ? "$simple_sort_int"
+                           : elemT.kind == TypeKind::Float ? "$simple_sort_float"
+                           : "$simple_sort_str";
+            emit("call " + std::string(fn) + "(l " + data + ", l " + len + ")");
+            return "";
         }
 
         Function* f = fns_[e.str];

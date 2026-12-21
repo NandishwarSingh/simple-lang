@@ -1,0 +1,13 @@
+empty=0
+one=1:42
+int=-3,-3,0,1,2,5,100
+cow_orig_first=5
+float=-1.25,-1.25,0,2,3.5
+str_0_len=0
+str_1=a
+str_2_lt_3=true
+str_4=ab
+str_5=ab
+str_6=apple
+str_7=pear
+SORT OK

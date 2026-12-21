@@ -451,6 +451,17 @@ old reference), and `reserve` (grow).
   free** — COW then makes the sharing observably value-semantic: `push`,
   `pop`, and `l[i] = x` call `simple_list_unique` first, so a mutation of
   a shared list copies it and leaves the other reference untouched.
+- **`sort(xs)`** calls `simple_list_unique` first (updating the slot), then
+  dispatches to one of three on-demand QBE helpers (`needSort_`):
+  `$simple_sort_int`, `$simple_sort_float`, or `$simple_sort_str`. Each is
+  an iterative bottom-up merge sort (O(n log n), no recursion, single
+  `malloc(n * 8)` scratch buffer ping-ponged across width-doubling passes,
+  copied back if needed, and freed before return; `n <= 1` returns with no
+  allocation). Stability holds because the merge takes the right element
+  only when `right < left` (`csltl` for `int`, `cltd` for `float`, and
+  NUL-safe length-prefixed `memcmp` with length tie-break for `str`).
+  Because sorting only permutes existing 8-byte slots in a uniquely-owned
+  buffer, no element refcount changes are needed.
 - **Parameters are the exception to borrowing:** a `list` param is
   *retained* on entry (owns a reference), not borrowed like `str`/`chan`,
   because a callee `push` would otherwise mutate the caller's list.
