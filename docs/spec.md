@@ -348,7 +348,9 @@ signal interruption returns all zeros with `ok`), and `poll_ready(rev)` says
 read now for any bit set, since Linux reports end of file as POLLHUP without
 POLLIN. `lib/process.simp`'s `proc_try_wait(pid) -> (bool, int, error)` reaps a
 child without blocking: `(false, -1)` while it runs, `(true, code)` once it
-has exited. `lib/signal.simp` stops a program cleanly without a signal
+has exited. `proc_spawn_with` takes `ProcOpts`: `stderr_pipe` gives the child's
+stderr its own pipe (`Proc.stderr`), and `new_group` starts it in its own process
+group so `proc_kill_group` stops everything it started. `lib/signal.simp` stops a program cleanly without a signal
 handler: `signal_hold(sigs) -> error` blocks the signals (they stay pending
 instead of ending the process) and `signal_take(sigs) -> (int, error)` returns
 and consumes the first pending one, or `0`. `proc_spawn` starts every child

@@ -60,6 +60,13 @@ and `cstr`).
   `(false, -1)` while the child runs, `(true, code)` once it has exited (and
   is reaped), with 128 + signal for a signaled child.
 
+- `proc_spawn_with(path, args, env, opts) -> (Proc, error)`: `proc_spawn` with
+  `ProcOpts` from `proc_opts()`. `opts.stderr_pipe = true` gives the child's fd 2
+  its own pipe, read from `Proc.stderr` (`-1` otherwise). `opts.new_group = true`
+  starts the child in a new process group whose id is its pid.
+- `proc_kill_group(pid, signal) -> error`: signals the whole group of a child
+  started with `new_group`, so a shell, test run or build it started stops too.
+  `proc_kill` signals only the one process; the rest keep running.
 - Children start with no signals blocked (`POSIX_SPAWN_SETSIGMASK`), even
   when the parent holds some with `lib/signal.simp`.
 

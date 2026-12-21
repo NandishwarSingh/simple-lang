@@ -1,0 +1,8 @@
+stdout=out-line stderr=err-line exit=4
+plain proc_spawn has no stderr pipe: true
+proc_kill on the shell alone: shell exit=143, its 2 sleeps still running=true
+cleaned up by hand: true
+proc_kill_group: shell exit=143, got 2 sleep pids=true, all stopped=true
+proc_kill_group(0) refused: true
+proc_run: still works exit=0 ok=true
+fds unchanged: true

@@ -33,6 +33,7 @@ extern fn posix_spawnattr_init(attr: *u8) -> i32;
 extern fn posix_spawnattr_destroy(attr: *u8) -> i32;
 extern fn posix_spawnattr_setflags(attr: *u8, flags: i32) -> i32;
 extern fn posix_spawnattr_setsigmask(attr: *u8, mask: *u8) -> i32;
+extern fn posix_spawnattr_setpgroup(attr: *u8, pgroup: i32) -> i32;
 extern fn sigemptyset(set: *u8) -> i32;
 extern fn malloc(size: u64) -> *u8;
 extern fn free(p: *u8);
@@ -44,6 +45,18 @@ struct Proc {
     stdout: int,   // parent reads  <- child fd 1
     cdp_in: int,   // parent writes -> child fd 3 (--remote-debugging-pipe)
     cdp_out: int,  // parent reads  <- child fd 4 (--remote-debugging-pipe)
+    stderr: int,   // parent reads  <- child fd 2, or -1 when not piped
+}
+
+// Options for proc_spawn_with. proc_opts() is the default: stderr shared
+// with the parent, same process group.
+struct ProcOpts {
+    stderr_pipe: bool,  // give the child's fd 2 its own pipe (Proc.stderr)
+    new_group: bool,    // start the child in a new process group (its pgid = its pid)
+}
+
+fn proc_opts() -> ProcOpts {
+    return ProcOpts { stderr_pipe: false, new_group: false };
 }
 
 fn proc_errno() -> int {
@@ -330,6 +343,21 @@ fn proc_try_wait(pid: int) -> (bool, int, error) {
     return false, -1, ok;
 }
 
+// Send `signal` to the process group led by `pid` (a child started with
+// ProcOpts.new_group): the child and everything it started that hasn't moved
+// to a group of its own.
+fn proc_kill_group(pid: int, signal: int) -> error {
+    if (pid <= 0) { return fail("proc_kill_group: bad pid " + str(pid)); }
+    let mut rc = i32(0);
+    unsafe {
+        rc = kill(i32(0 - pid), i32(signal));
+    }
+    if (rc != i32(0)) {
+        return proc_err_str("kill(-" + str(pid) + ", " + str(signal) + ")", proc_errno());
+    }
+    return ok;
+}
+
 // Send `signal` to `pid`.
 fn proc_kill(pid: int, signal: int) -> error {
     let mut rc = i32(0);
@@ -343,19 +371,39 @@ fn proc_kill(pid: int, signal: int) -> error {
 }
 
 fn proc_empty() -> Proc {
-    return Proc { pid: -1, stdin: -1, stdout: -1, cdp_in: -1, cdp_out: -1 };
+    return Proc { pid: -1, stdin: -1, stdout: -1, cdp_in: -1, cdp_out: -1, stderr: -1 };
 }
 
 // Spawn a child with explicit `argv` ([path, ...args]) and explicit `env`
 // ("KEY=value" entries only). Pipes are wired to child fds 0 (stdin),
-// 1 (stdout), 3 (cdp_in), and 4 (cdp_out).
+// 1 (stdout), 3 (cdp_in), and 4 (cdp_out); stderr is shared with the parent.
 fn proc_spawn(path: str, args: list str, env: list str) -> (Proc, error) {
+    let (p, e) = proc_spawn_with(path, args, env, proc_opts());
+    return p, e;
+}
+
+// proc_spawn with options: a pipe for the child's stderr, and/or a new
+// process group so proc_kill_group can stop the child and everything it
+// starts.
+fn proc_spawn_with(path: str, args: list str, env: list str, opts: ProcOpts) -> (Proc, error) {
+    let mut er_r = -1;
+    let mut er_w = -1;
+    if (opts.stderr_pipe) {
+        let (r0, w0, e0) = proc_make_pipe();
+        if (e0 != ok) { return proc_empty(), e0; }
+        er_r = r0;
+        er_w = w0;
+    }
     let (in_r, in_w, e1) = proc_make_pipe();
-    if (e1 != ok) { return proc_empty(), e1; }
+    if (e1 != ok) {
+        proc_close_quiet(er_r); proc_close_quiet(er_w);
+        return proc_empty(), e1;
+    }
 
     let (out_r, out_w, e2) = proc_make_pipe();
     if (e2 != ok) {
         proc_close_quiet(in_r); proc_close_quiet(in_w);
+        proc_close_quiet(er_r); proc_close_quiet(er_w);
         return proc_empty(), e2;
     }
 
@@ -363,6 +411,7 @@ fn proc_spawn(path: str, args: list str, env: list str) -> (Proc, error) {
     if (e3 != ok) {
         proc_close_quiet(in_r); proc_close_quiet(in_w);
         proc_close_quiet(out_r); proc_close_quiet(out_w);
+        proc_close_quiet(er_r); proc_close_quiet(er_w);
         return proc_empty(), e3;
     }
 
@@ -371,6 +420,7 @@ fn proc_spawn(path: str, args: list str, env: list str) -> (Proc, error) {
         proc_close_quiet(in_r); proc_close_quiet(in_w);
         proc_close_quiet(out_r); proc_close_quiet(out_w);
         proc_close_quiet(ci_r); proc_close_quiet(ci_w);
+        proc_close_quiet(er_r); proc_close_quiet(er_w);
         return proc_empty(), e4;
     }
 
@@ -404,6 +454,11 @@ fn proc_spawn(path: str, args: list str, env: list str) -> (Proc, error) {
             r = r | posix_spawn_file_actions_addclose(fa, i32(ci_w));
             r = r | posix_spawn_file_actions_addclose(fa, i32(co_r));
             r = r | posix_spawn_file_actions_addclose(fa, i32(co_w));
+            if (opts.stderr_pipe) {
+                r = r | posix_spawn_file_actions_adddup2(fa, i32(er_w), i32(2));
+                r = r | posix_spawn_file_actions_addclose(fa, i32(er_r));
+                r = r | posix_spawn_file_actions_addclose(fa, i32(er_w));
+            }
             fa_rc = r;
         }
 
@@ -415,7 +470,12 @@ fn proc_spawn(path: str, args: list str, env: list str) -> (Proc, error) {
         if (attr_rc == i32(0)) {
             let mut r2 = sigemptyset(mask);
             r2 = r2 | posix_spawnattr_setsigmask(attr, mask);
-            r2 = r2 | posix_spawnattr_setflags(attr, i32(8)); // POSIX_SPAWN_SETSIGMASK
+            let mut flags = 8; // POSIX_SPAWN_SETSIGMASK, 8 on macOS and Linux
+            if (opts.new_group) {
+                r2 = r2 | posix_spawnattr_setpgroup(attr, i32(0)); // pgid = the child's pid
+                flags = flags | 2; // POSIX_SPAWN_SETPGROUP, 2 on macOS and Linux
+            }
+            r2 = r2 | posix_spawnattr_setflags(attr, i32(flags));
             if (r2 != i32(0)) { fa_rc = r2; }
         } else {
             fa_rc = attr_rc;
@@ -449,12 +509,14 @@ fn proc_spawn(path: str, args: list str, env: list str) -> (Proc, error) {
     proc_close_quiet(out_w);
     proc_close_quiet(ci_r);
     proc_close_quiet(co_w);
+    proc_close_quiet(er_w);
 
     if (fa_rc != i32(0)) {
         proc_close_quiet(in_w);
         proc_close_quiet(out_r);
         proc_close_quiet(ci_w);
         proc_close_quiet(co_r);
+        proc_close_quiet(er_r);
         return proc_empty(), proc_err_str("posix_spawn_file_actions", int(fa_rc));
     }
     if (spawn_rc != i32(0)) {
@@ -462,6 +524,7 @@ fn proc_spawn(path: str, args: list str, env: list str) -> (Proc, error) {
         proc_close_quiet(out_r);
         proc_close_quiet(ci_w);
         proc_close_quiet(co_r);
+        proc_close_quiet(er_r);
         return proc_empty(), proc_err_str("posix_spawn(" + path + ")", int(spawn_rc));
     }
 
@@ -471,6 +534,7 @@ fn proc_spawn(path: str, args: list str, env: list str) -> (Proc, error) {
         stdout: out_r,
         cdp_in: ci_w,
         cdp_out: co_r,
+        stderr: er_r,
     }, ok;
 }
 

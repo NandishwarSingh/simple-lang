@@ -328,7 +328,9 @@ keep NULs and exact byte lengths). `lib/poll.simp` (no extra `--link`) waits on
 several fds: `poll_fds(fds, timeout_ms) -> (list int, error)` gives revents per
 fd in order, and `poll_ready(rev)` is true for any bit (Linux signals EOF with
 POLLHUP alone, so never test only POLLIN). `proc_try_wait(pid) -> (bool, int,
-error)` in `lib/process.simp` reaps without blocking. `lib/signal.simp`:
+error)` in `lib/process.simp` reaps without blocking. `proc_spawn_with(path,
+args, env, opts)` takes `ProcOpts` (`stderr_pipe` for `Proc.stderr`, `new_group`
+so `proc_kill_group(pid, sig)` stops the child and what it started). `lib/signal.simp`:
 `signal_hold(sigs)` blocks SIGTERM/SIGINT so they stay pending, and
 `signal_take(sigs) -> (int, error)` returns and consumes one (0 if none) from
 the main loop; there is no handler, so nothing runs in signal context.

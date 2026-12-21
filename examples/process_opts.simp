@@ -1,0 +1,148 @@
+// process_opts.simp: proc_spawn_with options in lib/process.simp.
+// 1) stderr_pipe: a child's stdout and stderr come back separately
+// 2) new_group + proc_kill_group: killing a shell's group also stops the
+//    sleeps it started, while proc_kill on the shell alone leaves them running
+// 3) proc_run and plain proc_spawn behave as before, and no fd leaks
+import "../lib/process.simp";
+import "../lib/strings.simp";
+
+fn count_open_fds() -> int {
+    let mut count = 0;
+    for (fd in 0..64) {
+        let mut rc = i32(-1);
+        unsafe { rc = fcntl(i32(fd), i32(1)); }
+        if (rc >= i32(0)) { count = count + 1; }
+    }
+    return count;
+}
+
+fn alive(pid: int) -> bool {
+    let mut rc = i32(-1);
+    unsafe { rc = kill(i32(pid), i32(0)); }
+    return rc == i32(0);
+}
+
+fn read_all_fd(fd: int) -> str {
+    let mut out = "";
+    while (true) {
+        let (chunk, e) = fd_read(fd, 4096);
+        if (e != ok || len(chunk) == 0) { break; }
+        out = out + chunk;
+    }
+    return out;
+}
+
+// Read lines from fd until `want` lines have arrived.
+fn read_lines(fd: int, want: int) -> list str {
+    let mut buf = "";
+    let mut lines = list str;
+    while (len(lines) < want) {
+        let (chunk, e) = fd_read(fd, 4096);
+        if (e != ok || len(chunk) == 0) { break; }
+        buf = buf + chunk;
+        while (true) {
+            let nl = str_find(buf, "\n");
+            if (nl < 0) { break; }
+            push(lines, substr(buf, 0, nl));
+            buf = substr(buf, nl + 1, len(buf));
+        }
+    }
+    return lines;
+}
+
+fn sh_args(script: str) -> list str {
+    let mut a = list str;
+    push(a, "-c");
+    push(a, script);
+    return a;
+}
+
+fn close_unused(p: Proc) {
+    let _a = fd_close(p.stdin);
+    let _b = fd_close(p.cdp_in);
+    let _c = fd_close(p.cdp_out);
+}
+
+// Wait up to about 2 s for every pid in `pids` to be gone.
+fn all_gone(pids: list int) -> bool {
+    for (t in 0..200) {
+        let mut any = false;
+        for (i in 0..len(pids)) {
+            if (alive(pids[i])) { any = true; }
+        }
+        if (!any) { return true; }
+        sleep_ms(10);
+    }
+    return false;
+}
+
+fn main() -> int {
+    let fds_before = count_open_fds();
+
+    // 1. stdout and stderr apart.
+    let mut o = proc_opts();
+    o.stderr_pipe = true;
+    let (p1, e1) = proc_spawn_with("/bin/sh", sh_args("echo out-line; echo err-line 1>&2; exit 4"), list str, o);
+    if (e1 != ok) { print("FAIL spawn: " + e1.msg); return 1; }
+    close_unused(p1);
+    let out1 = read_all_fd(p1.stdout);
+    let err1 = read_all_fd(p1.stderr);
+    let _d = fd_close(p1.stdout);
+    let _f = fd_close(p1.stderr);
+    let (c1, w1) = proc_wait(p1.pid);
+    if (w1 != ok) { print("FAIL wait: " + w1.msg); return 1; }
+    print("stdout=" + str_trim(out1) + " stderr=" + str_trim(err1) + " exit=" + str(c1));
+
+    let (p0, e0) = proc_spawn("/bin/sh", sh_args("exit 0"), list str);
+    if (e0 != ok) { print("FAIL spawn: " + e0.msg); return 1; }
+    print("plain proc_spawn has no stderr pipe: " + str(p0.stderr == -1));
+    close_unused(p0);
+    let _g = fd_close(p0.stdout);
+    let (_c0, _w0) = proc_wait(p0.pid);
+
+    // 2a. Without a group, killing the shell leaves its sleeps running.
+    let script = "sleep 30 & echo $!; sleep 30 & echo $!; wait";
+    let (p2, e2) = proc_spawn("/bin/sh", sh_args(script), list str);
+    if (e2 != ok) { print("FAIL spawn: " + e2.msg); return 1; }
+    close_unused(p2);
+    let kids2 = read_lines(p2.stdout, 2);
+    let _k2 = proc_kill(p2.pid, 15);
+    let (c2, _w2) = proc_wait(p2.pid);
+    let _h = fd_close(p2.stdout);
+    let mut pids2 = list int;
+    for (i in 0..len(kids2)) { push(pids2, int(kids2[i])); }
+    sleep_ms(200);
+    let mut still = 0;
+    for (i in 0..len(pids2)) {
+        if (alive(pids2[i])) { still = still + 1; }
+    }
+    print("proc_kill on the shell alone: shell exit=" + str(c2) + ", its 2 sleeps still running=" + str(still == 2));
+    for (i in 0..len(pids2)) { let _x = proc_kill(pids2[i], 9); }
+    print("cleaned up by hand: " + str(all_gone(pids2)));
+
+    // 2b. In its own group, proc_kill_group stops the shell and its sleeps.
+    let mut g = proc_opts();
+    g.new_group = true;
+    let (p3, e3) = proc_spawn_with("/bin/sh", sh_args(script), list str, g);
+    if (e3 != ok) { print("FAIL spawn: " + e3.msg); return 1; }
+    close_unused(p3);
+    let kids3 = read_lines(p3.stdout, 2);
+    let mut pids3 = list int;
+    for (i in 0..len(kids3)) { push(pids3, int(kids3[i])); }
+    let kg = proc_kill_group(p3.pid, 15);
+    if (kg != ok) { print("FAIL kill_group: " + kg.msg); return 1; }
+    let (c3, _w3) = proc_wait(p3.pid);
+    let _i = fd_close(p3.stdout);
+    print("proc_kill_group: shell exit=" + str(c3) + ", got 2 sleep pids=" + str(len(pids3) == 2) + ", all stopped=" + str(all_gone(pids3)));
+
+    print("proc_kill_group(0) refused: " + str(proc_kill_group(0, 15) != ok));
+
+    // 3. proc_run unchanged.
+    let mut ea = list str;
+    push(ea, "still works");
+    let (ro, rc, re) = proc_run("/bin/echo", ea, list str);
+    print("proc_run: " + str_trim(ro) + " exit=" + str(rc) + " ok=" + str(re == ok));
+
+    print("fds unchanged: " + str(count_open_fds() == fds_before));
+    return 0;
+}
