@@ -159,3 +159,32 @@ with no raw pointers.
   (`sodium_memcmp`), `hex_encode(data) -> str`, `hex_decode(s) -> (str, error)`.
 
 See `examples/sodium.simp`.
+
+## bytes.simp
+
+Safe binary reader, UTF-16LE decoder, environment lookup, and temp-directory
+helper. No extra `--link` flags needed (uses libc only on macOS and Linux).
+
+Simple's built-in `read_file` and `write_file` already open files in binary
+mode (`"rb"` / `"wb"`) and preserve exact byte lengths including NULs, so no
+separate `read_file_bytes` / `write_file_bytes` functions are needed.
+
+- `BytesReader` (`bytes_reader(data)`, `bytes_remaining`, `bytes_eof`,
+  `bytes_seek`, `bytes_skip`): every read is bounds-checked and returns an
+  `error` instead of trapping.
+- Reads: `read_u8`, `read_u16_le` / `read_u16_be`, `read_u32_le` /
+  `read_u32_be`, `read_u64_le` / `read_u64_be`, `read_i32_le` / `read_i32_be`,
+  `read_i64_le` / `read_i64_be`, `read_f64_le` / `read_f64_be`, `read_slice`,
+  `read_lp_u16_le`, `read_lp_u32_le`.
+- Text: `utf8_encode_cp(cp)`, `utf16le_to_str(data) -> (str, error)` (handles
+  surrogate pairs; rejects odd lengths; replaces lone surrogates with U+FFFD).
+- OS helpers: `env(name) -> (str, bool)`, `cwd() -> (str, error)`, and
+  `make_temp_dir(prefix) -> (str, error)` (mode 0700 via `mkdtemp` under
+  `$TMPDIR`, `/tmp`, or `build/`).
+
+Bounds failures are error values, never traps: `tests/safety/bytes/oob_reads.simp`
+(part of `tests/safety/run_safety.sh`) checks every read width on empty, short,
+and malformed input, negative/out-of-range seeks and skips, oversized
+length-prefixes, and odd-length UTF-16.
+
+See `examples/bytes.simp`.

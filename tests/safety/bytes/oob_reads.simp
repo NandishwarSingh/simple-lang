@@ -1,0 +1,109 @@
+// tests/safety/bytes/oob_reads.simp
+//
+// Library bounds-check safety: lib/bytes.simp reads must return an error value
+// on short, empty or malformed input instead of trapping. This program reads
+// past the end of every supported width and then asks for operations that must
+// fail softly; if any of them trapped instead, run_safety.sh would see a
+// non-zero exit. Exit 0 only when every bad read returned an error.
+
+import "../../../lib/bytes.simp";
+
+fn t_yes(b: bool) -> str {
+    if (b) { return "true"; }
+    return "false";
+}
+
+fn main() -> int {
+    let mut ok_all = true;
+
+    // Empty input: every width and helper must return an error, not trap.
+    let r0 = bytes_reader("");
+    let (_, _, e1) = read_u8(r0);
+    let (_, _, e2) = read_u16_le(r0);
+    let (_, _, e3) = read_u16_be(r0);
+    let (_, _, e4) = read_u32_le(r0);
+    let (_, _, e5) = read_u32_be(r0);
+    let (_, _, e6) = read_u64_le(r0);
+    let (_, _, e7) = read_u64_be(r0);
+    let (_, _, e8) = read_i32_le(r0);
+    let (_, _, e9) = read_i32_be(r0);
+    let (_, _, e10) = read_i64_le(r0);
+    let (_, _, e11) = read_i64_be(r0);
+    let (_, _, e12) = read_f64_le(r0);
+    let (_, _, e13) = read_f64_be(r0);
+    let (_, _, e14) = read_slice(r0, 1);
+    let (_, _, e15) = read_lp_u16_le(r0);
+    let (_, _, e16) = read_lp_u32_le(r0);
+    let (_, e17) = bytes_seek(r0, 1);
+    let (_, e18) = bytes_skip(r0, 1);
+    let empty_ok = e1 != ok && e2 != ok && e3 != ok && e4 != ok && e5 != ok &&
+                   e6 != ok && e7 != ok && e8 != ok && e9 != ok && e10 != ok &&
+                   e11 != ok && e12 != ok && e13 != ok && e14 != ok &&
+                   e15 != ok && e16 != ok && e17 != ok && e18 != ok;
+    print("empty_reads_error=" + t_yes(empty_ok));
+    ok_all = ok_all && empty_ok;
+
+    // One byte is too short for every multi-byte width and slice.
+    let r1 = bytes_reader("A");
+    let (_, _, f1) = read_u16_le(r1);
+    let (_, _, f2) = read_u16_be(r1);
+    let (_, _, f3) = read_u32_le(r1);
+    let (_, _, f4) = read_u32_be(r1);
+    let (_, _, f5) = read_u64_le(r1);
+    let (_, _, f6) = read_u64_be(r1);
+    let (_, _, f7) = read_i32_le(r1);
+    let (_, _, f8) = read_i32_be(r1);
+    let (_, _, f9) = read_i64_le(r1);
+    let (_, _, f10) = read_i64_be(r1);
+    let (_, _, f11) = read_f64_le(r1);
+    let (_, _, f12) = read_f64_be(r1);
+    let (_, _, f13) = read_slice(r1, 2);
+    let (_, f14) = bytes_skip(r1, 2);
+    let (_, f15) = bytes_seek(r1, 2);
+    let short_ok = f1 != ok && f2 != ok && f3 != ok && f4 != ok && f5 != ok &&
+                   f6 != ok && f7 != ok && f8 != ok && f9 != ok && f10 != ok &&
+                   f11 != ok && f12 != ok && f13 != ok && f14 != ok && f15 != ok;
+    print("short_reads_error=" + t_yes(short_ok));
+    ok_all = ok_all && short_ok;
+
+    // 7 bytes: enough for u64? No; one short must still error, and a 7-byte
+    // tail after a valid 1-byte read must error rather than read past the end.
+    let r7 = bytes_reader("abcdefg");
+    let (r7b, _c1, g1) = read_u8(r7);
+    let (_, _, g2) = read_u64_le(r7b);
+    let (_, _, g3) = read_u64_be(r7b);
+    let seven_ok = g1 == ok && g2 != ok && g3 != ok;
+    print("seven_byte_tail_error=" + t_yes(seven_ok));
+    ok_all = ok_all && seven_ok;
+
+    // Length-prefixed slices: declared length larger than what remains must
+    // return an error, including the max u16 and u32 values.
+    let lp16 = bytes_reader(chr(0xff) + chr(0xff) + "hi");
+    let (_, _, h1) = read_lp_u16_le(lp16);
+    let lp32 = bytes_reader(chr(0xff) + chr(0xff) + chr(0xff) + chr(0xff) + "hi");
+    let (_, _, h2) = read_lp_u32_le(lp32);
+    let lp_ok = h1 != ok && h2 != ok;
+    print("length_prefix_too_long_error=" + t_yes(lp_ok));
+    ok_all = ok_all && lp_ok;
+
+    // Negative lengths/positions and odd UTF-16 lengths are errors, not traps.
+    let r2 = bytes_reader("abcd");
+    let (_, _, n1) = read_slice(r2, -1);
+    let (_, _, n2) = read_slice(r2, -1000);
+    let (_, n3) = bytes_seek(r2, -1);
+    let (_, n4) = bytes_seek(r2, 5);
+    let (_, n5) = bytes_skip(r2, -1);
+    let (_, n6) = bytes_skip(r2, 5);
+    let (_, n7) = utf16le_to_str("abc");
+    let neg_ok = n1 != ok && n2 != ok && n3 != ok && n4 != ok && n5 != ok &&
+                 n6 != ok && n7 != ok;
+    print("negative_and_odd_error=" + t_yes(neg_ok));
+    ok_all = ok_all && neg_ok;
+
+    if (ok_all) {
+        print("SAFE bytes oob");
+        return 0;
+    }
+    print("FAIL bytes oob");
+    return 1;
+}

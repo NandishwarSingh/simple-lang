@@ -251,6 +251,33 @@ Keys, digests, signatures, and ciphertexts are raw byte `str` values with
 exact length checks; use `hex_encode` and `hex_decode` when serializing as
 text. See `examples/sodium.simp` and `lib/README.md`.
 
+## Binary data, env vars, cwd, and temp dirs with `lib/bytes.simp`
+
+`read_file` and `write_file` already handle binary bytes including NULs. To
+parse binary formats safely without pointer arithmetic, import `lib/bytes.simp`
+(no extra `--link` flags needed):
+
+```simp
+import "../lib/bytes.simp";
+
+fn main() {
+    let (data, e) = read_file("header.bin");
+    if (e != ok) { return; }
+    let r0 = bytes_reader(data);
+    let (r1, magic, e1) = read_u32_be(r0);
+    let (r2, count, e2) = read_u16_le(r1);
+    if (e1 == ok && e2 == ok) {
+        print(count);
+    }
+    let (home, has_home) = env("HOME");
+    let (here, e_here) = cwd();
+    let (tmp, et) = make_temp_dir("app-");
+}
+```
+
+Every `BytesReader` read is bounds-checked and returns an error on short input
+instead of trapping. See `examples/bytes.simp` and `lib/README.md`.
+
 ---
 
 **Next:** [Maps →](14-maps.md)

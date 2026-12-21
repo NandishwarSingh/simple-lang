@@ -1,0 +1,360 @@
+// bytes.simp: safe binary reader, UTF-16LE decoder, env lookup, and temp dirs.
+//
+// No extra --link flags required (uses libc only on macOS and Linux).
+//
+// Note on file I/O: Simple's built-in read_file(path) and write_file(path, data)
+// already open in binary mode ("rb" / "wb") and preserve exact byte lengths,
+// including embedded NUL bytes, so no separate read_file_bytes / write_file_bytes
+// helpers are needed.
+//
+// Every BytesReader read checks bounds before indexing and returns
+// (updated_reader, value, error) instead of trapping on short or malformed input.
+// Callers never need `unsafe` or raw pointers.
+
+extern fn getenv(name: str) -> *u8;
+extern fn getcwd(buf: *u8, size: u64) -> *u8;
+extern fn mkdtemp(template: *u8) -> *u8;
+extern fn malloc(size: u64) -> *u8;
+extern fn free(p: *u8);
+
+struct BytesReader {
+    data: str,
+    pos: int,
+}
+
+fn bytes_reader(data: str) -> BytesReader {
+    return BytesReader { data: data, pos: 0 };
+}
+
+fn bytes_remaining(r: BytesReader) -> int {
+    let rem = len(r.data) - r.pos;
+    if (rem < 0) { return 0; }
+    return rem;
+}
+
+fn bytes_eof(r: BytesReader) -> bool {
+    return r.pos >= len(r.data);
+}
+
+fn bytes_seek(r: BytesReader, pos: int) -> (BytesReader, error) {
+    if (pos < 0 || pos > len(r.data)) {
+        return r, fail("bytes: seek position " + str(pos) + " out of range 0.." + str(len(r.data)));
+    }
+    return BytesReader { data: r.data, pos: pos }, ok;
+}
+
+fn bytes_skip(r: BytesReader, n: int) -> (BytesReader, error) {
+    if (n < 0) {
+        return r, fail("bytes: negative skip length " + str(n));
+    }
+    if (n > bytes_remaining(r)) {
+        return r, fail("bytes: unexpected EOF skipping " + str(n) + " bytes at offset " + str(r.pos));
+    }
+    return BytesReader { data: r.data, pos: r.pos + n }, ok;
+}
+
+fn bytes_check_need(r: BytesReader, n: int, what: str) -> error {
+    if (n < 0) {
+        return fail("bytes: negative length " + str(n) + " for " + what);
+    }
+    if (r.pos < 0 || n > bytes_remaining(r)) {
+        return fail("bytes: unexpected EOF reading " + what + " (" + str(n) + " bytes) at offset " + str(r.pos));
+    }
+    return ok;
+}
+
+// ---- unsigned integer reads ----
+
+fn read_u8(r: BytesReader) -> (BytesReader, int, error) {
+    let e = bytes_check_need(r, 1, "u8");
+    if (e != ok) { return r, 0, e; }
+    let v = r.data[r.pos];
+    return BytesReader { data: r.data, pos: r.pos + 1 }, v, ok;
+}
+
+fn read_u16_le(r: BytesReader) -> (BytesReader, int, error) {
+    let e = bytes_check_need(r, 2, "u16_le");
+    if (e != ok) { return r, 0, e; }
+    let p = r.pos;
+    let v = r.data[p] + r.data[p + 1] * 256;
+    return BytesReader { data: r.data, pos: p + 2 }, v, ok;
+}
+
+fn read_u16_be(r: BytesReader) -> (BytesReader, int, error) {
+    let e = bytes_check_need(r, 2, "u16_be");
+    if (e != ok) { return r, 0, e; }
+    let p = r.pos;
+    let v = r.data[p] * 256 + r.data[p + 1];
+    return BytesReader { data: r.data, pos: p + 2 }, v, ok;
+}
+
+fn read_u32_le(r: BytesReader) -> (BytesReader, int, error) {
+    let e = bytes_check_need(r, 4, "u32_le");
+    if (e != ok) { return r, 0, e; }
+    let p = r.pos;
+    let v = r.data[p] +
+            r.data[p + 1] * 256 +
+            r.data[p + 2] * 65536 +
+            r.data[p + 3] * 16777216;
+    return BytesReader { data: r.data, pos: p + 4 }, v, ok;
+}
+
+fn read_u32_be(r: BytesReader) -> (BytesReader, int, error) {
+    let e = bytes_check_need(r, 4, "u32_be");
+    if (e != ok) { return r, 0, e; }
+    let p = r.pos;
+    let v = r.data[p] * 16777216 +
+            r.data[p + 1] * 65536 +
+            r.data[p + 2] * 256 +
+            r.data[p + 3];
+    return BytesReader { data: r.data, pos: p + 4 }, v, ok;
+}
+
+fn bytes_assemble_u64_le(data: str, p: int) -> u64 {
+    let mut v = u64(0);
+    let mut i = 7;
+    while (i >= 0) {
+        v = (v << 8) | u64(data[p + i]);
+        i = i - 1;
+    }
+    return v;
+}
+
+fn bytes_assemble_u64_be(data: str, p: int) -> u64 {
+    let mut v = u64(0);
+    for (i in 0..8) {
+        v = (v << 8) | u64(data[p + i]);
+    }
+    return v;
+}
+
+fn read_u64_le(r: BytesReader) -> (BytesReader, u64, error) {
+    let e = bytes_check_need(r, 8, "u64_le");
+    if (e != ok) { return r, u64(0), e; }
+    let p = r.pos;
+    return BytesReader { data: r.data, pos: p + 8 }, bytes_assemble_u64_le(r.data, p), ok;
+}
+
+fn read_u64_be(r: BytesReader) -> (BytesReader, u64, error) {
+    let e = bytes_check_need(r, 8, "u64_be");
+    if (e != ok) { return r, u64(0), e; }
+    let p = r.pos;
+    return BytesReader { data: r.data, pos: p + 8 }, bytes_assemble_u64_be(r.data, p), ok;
+}
+
+// ---- signed integer reads ----
+
+fn read_i32_le(r: BytesReader) -> (BytesReader, int, error) {
+    let (r2, u, e) = read_u32_le(r);
+    if (e != ok) { return r, 0, e; }
+    if (u >= 2147483648) { return r2, u - 4294967296, ok; }
+    return r2, u, ok;
+}
+
+fn read_i32_be(r: BytesReader) -> (BytesReader, int, error) {
+    let (r2, u, e) = read_u32_be(r);
+    if (e != ok) { return r, 0, e; }
+    if (u >= 2147483648) { return r2, u - 4294967296, ok; }
+    return r2, u, ok;
+}
+
+fn read_i64_le(r: BytesReader) -> (BytesReader, int, error) {
+    let (r2, u, e) = read_u64_le(r);
+    if (e != ok) { return r, 0, e; }
+    return r2, int(u), ok;
+}
+
+fn read_i64_be(r: BytesReader) -> (BytesReader, int, error) {
+    let (r2, u, e) = read_u64_be(r);
+    if (e != ok) { return r, 0, e; }
+    return r2, int(u), ok;
+}
+
+// ---- floating-point reads (IEEE-754 double) ----
+
+fn bytes_u64_to_f64(bits: u64) -> float {
+    let mut f = 0.0;
+    unsafe {
+        let pf: *u64 = &f;
+        *pf = bits;
+    }
+    return f;
+}
+
+fn read_f64_le(r: BytesReader) -> (BytesReader, float, error) {
+    let (r2, u, e) = read_u64_le(r);
+    if (e != ok) { return r, 0.0, e; }
+    return r2, bytes_u64_to_f64(u), ok;
+}
+
+fn read_f64_be(r: BytesReader) -> (BytesReader, float, error) {
+    let (r2, u, e) = read_u64_be(r);
+    if (e != ok) { return r, 0.0, e; }
+    return r2, bytes_u64_to_f64(u), ok;
+}
+
+// ---- slices ----
+
+fn read_slice(r: BytesReader, n: int) -> (BytesReader, str, error) {
+    let e = bytes_check_need(r, n, "slice");
+    if (e != ok) { return r, "", e; }
+    let p = r.pos;
+    if (n == 0) { return r, "", ok; }
+    return BytesReader { data: r.data, pos: p + n }, substr(r.data, p, p + n), ok;
+}
+
+fn read_lp_u16_le(r: BytesReader) -> (BytesReader, str, error) {
+    let (r1, n, e1) = read_u16_le(r);
+    if (e1 != ok) { return r, "", e1; }
+    let (r2, s, e2) = read_slice(r1, n);
+    if (e2 != ok) { return r, "", e2; }
+    return r2, s, ok;
+}
+
+fn read_lp_u32_le(r: BytesReader) -> (BytesReader, str, error) {
+    let (r1, n, e1) = read_u32_le(r);
+    if (e1 != ok) { return r, "", e1; }
+    let (r2, s, e2) = read_slice(r1, n);
+    if (e2 != ok) { return r, "", e2; }
+    return r2, s, ok;
+}
+
+// ---- UTF-16LE -> UTF-8 ----
+
+fn utf8_encode_cp(cp: int) -> str {
+    if (cp < 0) { return ""; }
+    if (cp <= 127) {
+        return chr(cp);
+    }
+    if (cp <= 2047) {
+        return chr(192 + (cp / 64)) + chr(128 + (cp % 64));
+    }
+    if (cp <= 65535) {
+        return chr(224 + (cp / 4096)) +
+               chr(128 + ((cp / 64) % 64)) +
+               chr(128 + (cp % 64));
+    }
+    if (cp <= 1114111) {
+        return chr(240 + (cp / 262144)) +
+               chr(128 + ((cp / 4096) % 64)) +
+               chr(128 + ((cp / 64) % 64)) +
+               chr(128 + (cp % 64));
+    }
+    return "";
+}
+
+// Decodes a UTF-16LE byte string into UTF-8. Rejects odd byte lengths with an
+// error; handles surrogate pairs; replaces lone surrogates with U+FFFD.
+fn utf16le_to_str(data: str) -> (str, error) {
+    let n = len(data);
+    if (n % 2 != 0) {
+        return "", fail("bytes: utf16le input has odd byte length " + str(n));
+    }
+    let mut out = "";
+    let mut i = 0;
+    while (i + 1 < n) {
+        let u = data[i] + data[i + 1] * 256;
+        if (u >= 55296 && u <= 56319) {
+            if (i + 3 < n) {
+                let lo = data[i + 2] + data[i + 3] * 256;
+                if (lo >= 56320 && lo <= 57343) {
+                    let cp = 65536 + (u - 55296) * 1024 + (lo - 56320);
+                    out = out + utf8_encode_cp(cp);
+                    i = i + 4;
+                    continue;
+                }
+            }
+            out = out + utf8_encode_cp(65533); // U+FFFD
+            i = i + 2;
+            continue;
+        }
+        if (u >= 56320 && u <= 57343) {
+            out = out + utf8_encode_cp(65533); // U+FFFD
+            i = i + 2;
+            continue;
+        }
+        out = out + utf8_encode_cp(u);
+        i = i + 2;
+    }
+    return out, ok;
+}
+
+// ---- environment and temp directories ----
+
+// Returns (value, true) if environment variable `name` is set (even if empty),
+// or ("", false) if unset.
+fn env(name: str) -> (str, bool) {
+    let mut val = "";
+    let mut found = false;
+    unsafe {
+        let p = getenv(name);
+        if (p != null) {
+            val = cstr(p);
+            found = true;
+        }
+    }
+    return val, found;
+}
+
+// Returns the current working directory as an absolute path.
+fn cwd() -> (str, error) {
+    let mut out = "";
+    let mut err = ok;
+    unsafe {
+        let buf = malloc(u64(4096));
+        if (buf == null) {
+            return "", fail("bytes: out of memory in cwd");
+        }
+        let p = getcwd(buf, u64(4096));
+        if (p == null) {
+            err = fail("bytes: getcwd failed");
+        } else {
+            out = cstr(p);
+        }
+        free(buf);
+    }
+    if (err != ok) { return "", err; }
+    return out, ok;
+}
+
+fn bytes_strip_slashes(p: str) -> str {
+    let mut end = len(p);
+    while (end > 1 && p[end - 1] == '/') {
+        end = end - 1;
+    }
+    return substr(p, 0, end);
+}
+
+// Creates a fresh mode-0700 directory using mkdtemp under $TMPDIR (or /tmp).
+// Falls back to "build/<prefix>XXXXXX" only if neither is writable.
+fn make_temp_dir(prefix: str) -> (str, error) {
+    let mut templates = list str;
+    let (td, has_td) = env("TMPDIR");
+    if (has_td && len(td) > 0) {
+        let base = bytes_strip_slashes(td);
+        push(templates, base + "/" + prefix + "XXXXXX");
+    }
+    push(templates, "/tmp/" + prefix + "XXXXXX");
+    push(templates, "build/" + prefix + "XXXXXX");
+    for (ti in 0..len(templates)) {
+        let tmpl = templates[ti];
+        let mut created = "";
+        unsafe {
+            let n = len(tmpl);
+            let buf = malloc(u64(n + 1));
+            if (buf != null) {
+                for (i in 0..n) { *(buf + i) = u8(tmpl[i]); }
+                *(buf + n) = u8(0);
+                let res = mkdtemp(buf);
+                if (res != null) {
+                    created = cstr(res);
+                }
+                free(buf);
+            }
+        }
+        if (len(created) > 0) {
+            return created, ok;
+        }
+    }
+    return "", fail("bytes: failed to create temp directory for prefix " + prefix);
+}

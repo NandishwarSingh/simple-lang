@@ -330,10 +330,14 @@ via `http_init()`, `https_only` unless `127.0.0.1`, `follow_redirects` off by
 default, streaming `max_body_bytes` cap) and requires `--link curl`; and
 `lib/sqlite.simp` wraps libsqlite3 (no `sqlite3_exec` callbacks, opaque safe
 handles, `SQLITE_TRANSIENT` + explicit byte lengths so embedded NULs survive,
-`db_tx` transactions) and requires `--link sqlite3`; and `lib/sodium.simp`
-wraps libsodium (sealed boxes, Ed25519 detached signatures, SHA-256,
-`random_bytes`, `ct_equal`, hex helpers, exact byte-length checks) and
-requires `--link sodium` (with Homebrew `--libdir` on macOS).
+`db_tx` transactions) and requires `--link sqlite3`; and `lib/sodium.simp` wraps libsodium (sealed boxes, Ed25519 detached signatures,
+SHA-256, `random_bytes`, `ct_equal`, hex helpers, exact byte-length checks)
+and requires `--link sodium` (with Homebrew `--libdir` on macOS).
+`lib/bytes.simp` needs no extra `--link` flags and provides bounds-checked
+binary reads over a `str` (`BytesReader`: `u8`, `u16`/`u32`/`u64`/`i32`/`i64`/
+`f64` LE+BE, slices, `utf16le_to_str`), `env(name) -> (str, bool)`,
+`cwd() -> (str, error)`, and `make_temp_dir(prefix) -> (str, error)`.
+(Built-in `read_file`/`write_file` already keep binary bytes and embedded NULs.)
 
 ### Built-ins
 

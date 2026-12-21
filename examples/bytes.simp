@@ -1,0 +1,169 @@
+// bytes.simp: lib/bytes.simp end-to-end test and example.
+// Compile: simplec examples/bytes.simp -o build/bytes
+// Covers: BytesReader (u8, u16/u32/u64 LE+BE, i32/i64 LE+BE, f64 LE+BE,
+// fixed and length-prefixed slices, skip/seek), utf16le_to_str (ASCII +
+// BMP + surrogate pair + odd-length error), out-of-bounds read safety (errors
+// instead of trapping), read_file/write_file NUL preservation, env(), and
+// make_temp_dir(). Pure safe Simple in the caller.
+
+import "../lib/bytes.simp";
+
+extern fn rmdir(path: str) -> i32;
+extern fn unlink(path: str) -> i32;
+
+fn check(name: str, cond: bool) -> bool {
+    if (cond) {
+        print("PASS " + name);
+    } else {
+        print("FAIL " + name);
+    }
+    return cond;
+}
+
+fn main() -> int {
+    let mut good = true;
+
+    // u8, u16 LE/BE, u32 LE/BE
+    let buf1 = chr(0x42) +
+               chr(0x34) + chr(0x12) +
+               chr(0x12) + chr(0x34) +
+               chr(0x78) + chr(0x56) + chr(0x34) + chr(0x12) +
+               chr(0x12) + chr(0x34) + chr(0x56) + chr(0x78);
+    let r0 = bytes_reader(buf1);
+    let (r1, v_u8, e1) = read_u8(r0);
+    let (r2, v_u16le, e2) = read_u16_le(r1);
+    let (r3, v_u16be, e3) = read_u16_be(r2);
+    let (r4, v_u32le, e4) = read_u32_le(r3);
+    let (r5, v_u32be, e5) = read_u32_be(r4);
+    good = check("u8_u16_u32",
+        e1 == ok && v_u8 == 0x42 &&
+        e2 == ok && v_u16le == 0x1234 &&
+        e3 == ok && v_u16be == 0x1234 &&
+        e4 == ok && v_u32le == 0x12345678 &&
+        e5 == ok && v_u32be == 0x12345678 &&
+        bytes_eof(r5)) && good;
+
+    // i32 LE/BE negative (-2 = 0xfffffffe)
+    let neg_le = chr(0xfe) + chr(0xff) + chr(0xff) + chr(0xff);
+    let neg_be = chr(0xff) + chr(0xff) + chr(0xff) + chr(0xfe);
+    let (_, i32l, ei1) = read_i32_le(bytes_reader(neg_le));
+    let (_, i32b, ei2) = read_i32_be(bytes_reader(neg_be));
+    good = check("i32_signed", ei1 == ok && i32l == -2 && ei2 == ok && i32b == -2) && good;
+
+    // u64 / i64 LE+BE
+    let w_le = chr(0x01) + chr(0x02) + chr(0x03) + chr(0x04) + chr(0x05) + chr(0x06) + chr(0x07) + chr(0x08);
+    let w_be = chr(0x08) + chr(0x07) + chr(0x06) + chr(0x05) + chr(0x04) + chr(0x03) + chr(0x02) + chr(0x01);
+    let (_, u64l, eu1) = read_u64_le(bytes_reader(w_le));
+    let (_, u64b, eu2) = read_u64_be(bytes_reader(w_be));
+    let (_, i64l, ei3) = read_i64_le(bytes_reader(w_le));
+    let (_, i64b, ei4) = read_i64_be(bytes_reader(w_be));
+    good = check("u64_i64",
+        eu1 == ok && eu2 == ok && u64l == u64b &&
+        ei3 == ok && ei4 == ok && i64l == 0x0807060504030201 && i64b == i64l) && good;
+
+    // Signed 64-bit: all 0xff decodes to -1 in both byte orders.
+    let neg8 = chr(255) + chr(255) + chr(255) + chr(255) +
+               chr(255) + chr(255) + chr(255) + chr(255);
+    let (_, i64nle, ei5) = read_i64_le(bytes_reader(neg8));
+    let (_, i64nbe, ei6) = read_i64_be(bytes_reader(neg8));
+    let (_, u64max, eu3) = read_u64_le(bytes_reader(neg8));
+    good = check("i64_negative",
+        ei5 == ok && i64nle == -1 && ei6 == ok && i64nbe == -1 &&
+        eu3 == ok && int(u64max) == -1) && good;
+
+    // f64 LE+BE (IEEE-754 1.5 = 0x3ff8000000000000)
+    let f_le = chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0xf8) + chr(0x3f);
+    let f_be = chr(0x3f) + chr(0xf8) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0);
+    let (_, fl, ef1) = read_f64_le(bytes_reader(f_le));
+    let (_, fb, ef2) = read_f64_be(bytes_reader(f_be));
+    good = check("f64", ef1 == ok && fl == 1.5 && ef2 == ok && fb == 1.5) && good;
+    // f64 -2.5 = 0xc004000000000000 (big-endian bytes)
+    let f_neg = chr(0xc0) + chr(0x04) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0);
+    let (_, fneg, ef3) = read_f64_be(bytes_reader(f_neg));
+    good = check("f64_negative", ef3 == ok && fneg == -2.5) && good;
+
+    // Slices (fixed + length-prefixed) and seek/skip
+    let pkt = chr(5) + chr(0) + "a" + chr(0) + "bcd" +
+              chr(2) + chr(0) + chr(0) + chr(0) + "ok";
+    let rp0 = bytes_reader(pkt);
+    let (rp1, s1, es1) = read_lp_u16_le(rp0);
+    let (rp2, s2, es2) = read_lp_u32_le(rp1);
+    let (rp3, eskip) = bytes_seek(rp2, 2);
+    let (rp4, s3, es3) = read_slice(rp3, 3);
+    let (rp5, esk) = bytes_skip(rp4, 2);
+    good = check("slices_seek_skip",
+        es1 == ok && len(s1) == 5 && s1 == "a" + chr(0) + "bcd" &&
+        es2 == ok && s2 == "ok" && bytes_eof(rp2) &&
+        eskip == ok && es3 == ok && s3 == "a" + chr(0) + "b" &&
+        esk == ok && rp5.pos == 7) && good;
+
+    // Out-of-bounds reads must return errors instead of trapping
+    let short = bytes_reader(chr(1));
+    let (_, _, eo1) = read_u16_le(short);
+    let (_, _, eo2) = read_u32_be(short);
+    let (_, _, eo3) = read_u64_le(short);
+    let (_, _, eo4) = read_f64_be(short);
+    let (_, _, eo5) = read_slice(short, 4);
+    let (_, _, eo6) = read_slice(short, -1);
+    let (_, eo7) = bytes_seek(short, 9);
+    let (_, eo8) = bytes_skip(short, 5);
+    let (_, _, eo9) = read_lp_u16_le(bytes_reader(chr(9) + chr(0) + "x"));
+    let (_, _, eo10) = read_lp_u32_le(bytes_reader(chr(255) + chr(255) + chr(255) + chr(255) + "x"));
+    good = check("oob_returns_errors",
+        eo1 != ok && eo2 != ok && eo3 != ok && eo4 != ok && eo5 != ok &&
+        eo6 != ok && eo7 != ok && eo8 != ok && eo9 != ok && eo10 != ok) && good;
+
+    // Empty reader and negative seek/skip also fail softly; zero-length slice is ok.
+    let empty = bytes_reader("");
+    let (_, _, ee1) = read_u8(empty);
+    let (_, _, ee2) = read_slice(empty, 0);
+    let (_, ee3) = bytes_seek(empty, -1);
+    let (_, ee4) = bytes_skip(empty, -1);
+    good = check("reader_edge_cases",
+        bytes_eof(empty) && bytes_remaining(empty) == 0 &&
+        ee1 != ok && ee2 == ok && ee3 != ok && ee4 != ok) && good;
+
+    // UTF-16LE: "Hi" + U+20AC (€) + U+1F600 (😀 surrogate pair d83d de00)
+    let u16 = chr(0x48) + chr(0x00) + chr(0x69) + chr(0x00) +
+              chr(0xac) + chr(0x20) +
+              chr(0x3d) + chr(0xd8) + chr(0x00) + chr(0xde);
+    let (decoded, eu) = utf16le_to_str(u16);
+    let expect_u8 = "Hi" + chr(0xe2) + chr(0x82) + chr(0xac) +
+                    chr(0xf0) + chr(0x9f) + chr(0x98) + chr(0x80);
+    let (_, eu_odd) = utf16le_to_str(chr(0x41));
+    good = check("utf16le_to_str", eu == ok && decoded == expect_u8 && eu_odd != ok) && good;
+    // Lone surrogates become U+FFFD (EF BF BD) instead of failing.
+    let (lone_hi, euh) = utf16le_to_str(chr(0x3d) + chr(0xd8));
+    let (lone_lo, eul) = utf16le_to_str(chr(0x00) + chr(0xde));
+    let repl = chr(0xef) + chr(0xbf) + chr(0xbd);
+    good = check("utf16le_lone_surrogate",
+        euh == ok && lone_hi == repl && eul == ok && lone_lo == repl) && good;
+
+    // env(): unset var returns ("", false)
+    let (missing_val, missing_ok) = env("SIMPLE_BYTES_DEFINITELY_UNSET_99999");
+    let (_, path_ok) = env("PATH");
+    good = check("env", !missing_ok && missing_val == "" && path_ok) && good;
+
+    // cwd(): an absolute path when it succeeds
+    let (cwdval, e_cwd) = cwd();
+    good = check("cwd", e_cwd == ok && len(cwdval) > 0 && cwdval[0] == '/') && good;
+
+    // make_temp_dir + read_file/write_file NUL preservation
+    let (tdir, et) = make_temp_dir("simple-bytes-");
+    good = check("make_temp_dir", et == ok && len(tdir) > 0) && good;
+    if (et == ok) {
+        let fpath = tdir + "/bin.dat";
+        let payload = chr(0) + "bin" + chr(0) + chr(255) + "!";
+        let ew = write_file(fpath, payload);
+        let (back, er) = read_file(fpath);
+        good = check("file_nul_roundtrip", ew == ok && er == ok && len(back) == len(payload) && back == payload) && good;
+        let _u = unlink(fpath);
+        let _d = rmdir(tdir);
+    }
+
+    if (good) {
+        print("BYTES OK");
+        return 0;
+    }
+    return 1;
+}

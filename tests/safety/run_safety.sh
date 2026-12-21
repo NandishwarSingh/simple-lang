@@ -56,4 +56,23 @@ if [ -d tests/safety/target ]; then
     check_reject "target/bad_os_tag" tests/safety/target/bad_os_tag.simp "" "unknown extern target OS" "windows"
     check_reject "target/addrof_wrong_os" tests/safety/target/addrof_wrong_os.simp amd64_sysv "clonefile" "macos"
 fi
+
+# Library bounds checks: lib/bytes.simp reads on short/malformed input must
+# return error values, never trap (exit 0 and marker line "SAFE bytes oob").
+if [ -f tests/safety/bytes/oob_reads.simp ]; then
+    if ./simplec tests/safety/bytes/oob_reads.simp -o build/safety/bytes_oob_reads >/dev/null 2>&1; then
+        out=$(./build/safety/bytes_oob_reads 2>&1)
+        code=$?
+        last=$(printf '%s\n' "$out" | tail -1)
+        if [ "$code" -eq 0 ] && [ "$last" = "SAFE bytes oob" ]; then
+            echo "SAFE  bytes/oob_reads"
+        else
+            echo "FAIL  bytes/oob_reads — exit $code: $out"
+            fail=1
+        fi
+    else
+        echo "FAIL  bytes/oob_reads (compile)"
+        fail=1
+    fi
+fi
 exit $fail

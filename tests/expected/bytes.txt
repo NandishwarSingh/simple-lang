@@ -1,0 +1,16 @@
+PASS u8_u16_u32
+PASS i32_signed
+PASS u64_i64
+PASS i64_negative
+PASS f64
+PASS f64_negative
+PASS slices_seek_skip
+PASS oob_returns_errors
+PASS reader_edge_cases
+PASS utf16le_to_str
+PASS utf16le_lone_surrogate
+PASS env
+PASS cwd
+PASS make_temp_dir
+PASS file_nul_roundtrip
+BYTES OK

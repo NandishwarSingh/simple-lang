@@ -311,7 +311,11 @@ opaque safe handles, no `sqlite3_exec` callbacks, length-preserving NUL-safe
 text/blob binds and reads, and `db_tx` helpers; it requires `--link sqlite3`.
 `lib/sodium.simp` wraps libsodium (sealed boxes, Ed25519 detached signatures,
 SHA-256, `random_bytes`, `ct_equal`, hex helpers) with exact byte-length checks
-and requires `--link sodium`.
+and requires `--link sodium`. `lib/bytes.simp` (no extra `--link`) provides a
+bounds-checked `BytesReader` (`u8`, `u16`/`u32`/`u64`/`i32`/`i64`/`f64` LE+BE,
+slices, `utf16le_to_str`), `env(name) -> (str, bool)`, `cwd() -> (str, error)`,
+and `make_temp_dir(prefix) -> (str, error)` (`read_file`/`write_file` already
+keep NULs and exact byte lengths).
 
 ### `unsafe` and C interop (only when explicitly required)
 ```simp
