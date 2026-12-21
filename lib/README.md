@@ -90,7 +90,8 @@ before 1970) against known values.
 
 Folders and paths on macOS and Linux, errors as values. It avoids `struct
 stat`, which is laid out differently on the two: existence comes from
-`access`, "is a folder" from `opendir`, "is a symlink" from `readlink`.
+`access`, "is a folder" from `access("path/.")` (lookup permission only, so it
+works on folders a sandbox can't list), "is a symlink" from `readlink`.
 
 - `mkdir_p(path) -> error`: makes the folder and missing parents; a folder
   that's already there is fine, a file in the way is an error.
