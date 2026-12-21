@@ -13,8 +13,17 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: C libraries the examples link (curl, sqlite, sodium)
+        run: |
+          if [ "$(uname -s)" = "Darwin" ]; then
+            brew list libsodium >/dev/null 2>&1 || brew install libsodium
+          else
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev libsqlite3-dev libsodium-dev
+          fi
       - name: Build the compiler
         run: make simplec
       - name: Examples and safety traps
@@ -22,13 +31,17 @@ jobs:
       - name: Optimized and --no-opt print the same
         run: |
           mkdir -p build/diff
+          sodium="--link sodium"
+          if [ "$(uname -s)" = "Darwin" ]; then sodium="--libdir $(brew --prefix libsodium)/lib --link sodium"; fi
           fail=0
           for f in examples/*.simp; do
             b=$(basename "$f" .simp)
             case "$b" in plasma|raytracer|raytracer_pure) continue ;; esac
+            extra=""
+            case "$b" in http) extra="--link curl" ;; sqlite) extra="--link sqlite3" ;; sodium) extra="$sodium" ;; esac
             in=/dev/null; [ -f "tests/stdin/$b.txt" ] && in="tests/stdin/$b.txt"
-            ./simplec "$f" -o "build/diff/$b.opt" > /dev/null
-            ./simplec "$f" --no-opt -o "build/diff/$b.noopt" > /dev/null
+            ./simplec "$f" $extra -o "build/diff/$b.opt" > /dev/null
+            ./simplec "$f" $extra --no-opt -o "build/diff/$b.noopt" > /dev/null
             # one after the other: some examples write and reread a scratch file
             "build/diff/$b.opt" < "$in" > "build/diff/$b.out1" 2>&1 || true
             "build/diff/$b.noopt" < "$in" > "build/diff/$b.out2" 2>&1 || true
