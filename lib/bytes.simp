@@ -13,6 +13,9 @@
 
 extern fn getenv(name: str) -> *u8;
 extern("macos") fn _NSGetEnviron() -> ***u8;
+extern fn fopen(path: str, mode: str) -> *u8;
+extern fn fread(buf: *u8, size: u64, count: u64, f: *u8) -> u64;
+extern fn fclose(f: *u8) -> i32;
 extern fn getcwd(buf: *u8, size: u64) -> *u8;
 extern fn mkdtemp(template: *u8) -> *u8;
 extern fn malloc(size: u64) -> *u8;
@@ -291,9 +294,21 @@ fn utf16le_to_str(data: str) -> (str, error) {
 fn env_list() -> list str {
     let mut out = list str;
     if (target_os() == "linux") {
-        // NUL-separated NAME=value entries
-        let (raw, e) = read_file("/proc/self/environ");
-        if (e != ok) { return out; }
+        // NUL-separated NAME=value entries. read_file can't be used: it sizes
+        // the file first, and /proc files say they're empty.
+        let mut raw = "";
+        unsafe {
+            let f = fopen("/proc/self/environ", "rb");
+            if (f == null) { return out; }
+            let buf = malloc(u64(4096));
+            while (true) {
+                let n = int(fread(buf, u64(1), u64(4096), f));
+                if (n <= 0) { break; }
+                raw = raw + str_from(buf, n);
+            }
+            free(buf);
+            let _c = fclose(f);
+        }
         let mut start = 0;
         for (i in 0..len(raw)) {
             if (raw[i] == 0) {
