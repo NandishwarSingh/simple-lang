@@ -1,5 +1,10 @@
 name: ci
 
+# Linux runs on every push. macOS runs only when started by hand (the final
+# check before a release): hosted macOS runners are often slow to get or never
+# start, so macOS is checked on the maintainer's Mac for every change instead,
+# with tools/ci-local.sh.
+
 on:
   push:
     branches: [main]
@@ -7,46 +12,33 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  linux:
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: C libraries the examples link (curl, sqlite, sodium)
         run: |
-          if [ "$(uname -s)" = "Darwin" ]; then
-            brew list libsodium >/dev/null 2>&1 || brew install libsodium
-          else
-            sudo apt-get update
-            sudo apt-get install -y libcurl4-openssl-dev libsqlite3-dev libsodium-dev
-          fi
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev libsqlite3-dev libsodium-dev
       - name: Build the compiler
         run: make simplec
       - name: Examples and safety traps
         run: make test
       - name: Optimized and --no-opt print the same
-        run: |
-          mkdir -p build/diff
-          sodium="--link sodium"
-          if [ "$(uname -s)" = "Darwin" ]; then sodium="--libdir $(brew --prefix libsodium)/lib --link sodium"; fi
-          fail=0
-          for f in examples/*.simp; do
-            b=$(basename "$f" .simp)
-            case "$b" in plasma|raytracer|raytracer_pure) continue ;; esac
-            extra=""
-            case "$b" in http) extra="--link curl" ;; sqlite) extra="--link sqlite3" ;; sodium) extra="$sodium" ;; esac
-            in=/dev/null; [ -f "tests/stdin/$b.txt" ] && in="tests/stdin/$b.txt"
-            ./simplec "$f" $extra -o "build/diff/$b.opt" > /dev/null
-            ./simplec "$f" $extra --no-opt -o "build/diff/$b.noopt" > /dev/null
-            # one after the other: some examples write and reread a scratch file
-            "build/diff/$b.opt" < "$in" > "build/diff/$b.out1" 2>&1 || true
-            "build/diff/$b.noopt" < "$in" > "build/diff/$b.out2" 2>&1 || true
-            if ! cmp -s "build/diff/$b.out1" "build/diff/$b.out2"; then
-              echo "DIFF $b"; fail=1
-            fi
-          done
-          exit $fail
+        run: sh tests/opt_noopt.sh
+
+  macos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: C libraries the examples link (sodium; curl and sqlite ship with macOS)
+        run: brew list libsodium >/dev/null 2>&1 || brew install libsodium
+      - name: Build the compiler
+        run: make simplec
+      - name: Examples and safety traps
+        run: make test
+      - name: Optimized and --no-opt print the same
+        run: sh tests/opt_noopt.sh
