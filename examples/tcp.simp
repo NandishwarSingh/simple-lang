@@ -3,6 +3,52 @@
 // Listens on 127.0.0.1:0, queries the assigned port with tcp_port,
 // spawns a client thread that connects and exchanges messages, checks
 // EOF after the peer closes, and prints timing-independent results.
+// When $TEST_PORT_LO and $TEST_PORT_HI are both set, the listener takes the
+// first free port in that range instead (for sandboxes that only allow
+// loopback on those ports); with them unset it listens on port 0 as above.
+
+extern fn getenv(name: str) -> *u8;
+
+fn env_text(name: str) -> str {
+    let mut out = "";
+    unsafe {
+        let p = getenv(name);
+        if (p != null) { out = cstr(p); }
+    }
+    return out;
+}
+
+// A decimal port in 1..65535 from env text; (0, false) when unset or invalid.
+fn env_port(name: str) -> (int, bool) {
+    let s = env_text(name);
+    if (len(s) == 0 || len(s) > 5) { return 0, false; }
+    let mut val = 0;
+    for (i in 0..len(s)) {
+        let c = s[i];
+        if (c < '0' || c > '9') { return 0, false; }
+        val = val * 10 + (c - '0');
+    }
+    if (val < 1 || val > 65535) { return 0, false; }
+    return val, true;
+}
+
+// Listen on 127.0.0.1: the first free port in $TEST_PORT_LO..$TEST_PORT_HI
+// when both are set, otherwise an OS-assigned port (tcp_listen port 0).
+fn listen_test_port() -> (int, error) {
+    let (lo, ok_lo) = env_port("TEST_PORT_LO");
+    let (hi, ok_hi) = env_port("TEST_PORT_HI");
+    if (ok_lo && ok_hi && lo <= hi) {
+        let mut p = lo;
+        while (p <= hi) {
+            let (fd, e) = tcp_listen("127.0.0.1", p);
+            if (e == ok) { return fd, ok; }
+            p = p + 1;
+        }
+        return 0, fail("no free port in TEST_PORT_LO..TEST_PORT_HI (" + str(lo) + ".." + str(hi) + ")");
+    }
+    let (fd0, e0) = tcp_listen("127.0.0.1", 0);
+    return fd0, e0;
+}
 
 fn client(port: int, out: chan str) {
     let (fd, ce) = tcp_connect("127.0.0.1", port);
@@ -26,7 +72,7 @@ fn client(port: int, out: chan str) {
 }
 
 fn main() {
-    let (lfd, le) = tcp_listen("127.0.0.1", 0);
+    let (lfd, le) = listen_test_port();
     print(le == ok);
     if (le != ok) {
         print(le.msg);
