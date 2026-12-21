@@ -1,0 +1,30 @@
+// Nested map places: m[k] = v through a field chain, and through a list
+// element's struct field.
+struct Inner { m: map str int }
+struct Outer { inner: Inner }
+struct Node { tag: str, m: map str int }
+
+fn new_node(tag: str) -> Node {
+    let mut m = map str int;
+    return Node { tag: tag, m: m };
+}
+
+fn main() {
+    let mut m = map str int;
+    let mut inner = Inner { m: m };
+    let mut outer = Outer { inner: inner };
+    outer.inner.m["a"] = 5;
+    outer.inner.m["a"] = outer.inner.m["a"] + 1;
+    outer.inner.m["b"] = 7;
+    print(outer.inner.m["a"]);
+    print(outer.inner.m["b"]);
+
+    let mut nodes = list Node;
+    push(nodes, new_node("first"));
+    push(nodes, new_node("second"));
+    nodes[0].m["x"] = 1;
+    nodes[1].m["x"] = 2;
+    nodes[0].m["y"] = nodes[0].m["x"] + 10;
+    print(nodes[0].tag + " " + str(nodes[0].m["x"]) + " " + str(nodes[0].m["y"]));
+    print(nodes[1].tag + " " + str(nodes[1].m["x"]));
+}

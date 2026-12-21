@@ -2980,21 +2980,25 @@ private:
         case StmtKind::Assign: {
             // m[k] = v: COW the map, then let the runtime find-or-insert the
             // slot (it releases an overwritten value and zeroes a new one),
-            // then store the value into the returned slot.
+            // then store the value into the returned slot. The map may live
+            // in any assignable place — a variable, a struct field chain
+            // (s.m[k], a.b.m[k]), a list/array element's field, or another
+            // container's slot — so take its address with genPlace rather
+            // than assuming a bare variable. The COW replacement handle is
+            // written back to that same place.
             if (s.lhs->kind == ExprKind::Index &&
-                s.lhs->lhs->kind == ExprKind::Var &&
                 s.lhs->lhs->type.kind == TypeKind::Map) {
                 needMap_ = true;
                 const Type& mapT = s.lhs->lhs->type;
                 const Type& elemT = *mapT.elem;
-                Slot& sl = findSlot(s.lhs->lhs->str);
+                std::string base = genPlace(*s.lhs->lhs);
                 std::string vr = typeHasRc(elemT) ? mapValRetain(mapT) : "0";
                 std::string vd = typeHasRc(elemT) ? mapValDtor(mapT) : "0";
                 std::string h = newTmp();
-                emit(h + " =l loadl " + sl.addr);
+                emit(h + " =l loadl " + base);
                 std::string h2 = newTmp();
                 emit(h2 + " =l call $simple_map_unique(l " + h + ", l " + vr + ")");
-                emit("storel " + h2 + ", " + sl.addr);
+                emit("storel " + h2 + ", " + base);
                 std::string key = genExpr(*s.lhs->rhs);
                 std::string v = genExpr(*s.expr);
                 consumeOwned(*s.expr, v);

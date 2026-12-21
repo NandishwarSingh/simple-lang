@@ -168,7 +168,15 @@ every boundary with QBE's `blit` (memcpy) instruction.
   or `base + index * elemsize` — with the **bounds check** emitted right
   there: compare, `jnz` to an `@oob` block that calls `$simple_oob` and
   `hlt`s, else fall through. Literal-index constant-folding is a future
-  MIR job.
+  MIR job. One exception: a map-typed index in an expression (`m[k]` read)
+  is a lookup that traps on an absent key, so an assignment `m[k] = v`
+  must not go through `genPlace(lhs)`. Instead `genStmt(Assign)` handles
+  any `Index` whose base has type `map` itself: it takes the base's
+  address with `genPlace(lhs->lhs)` — a variable, a field chain (`s.m`,
+  `a.b.m`), a list/array element's struct field, or a map/deref slot —
+  loads the map handle, COWs it with `simple_map_unique`, stores the
+  replacement handle back into that place, and only then calls
+  `simple_map_put` to find-or-insert the key.
 - **Copies:** `let` / assignment / `return` of aggregates are single
   `blit src, dst, size` instructions.
 - **Calling convention** (ours — every callee is our own code, C interop
@@ -614,8 +622,12 @@ compact open-addressed index — because insertion-order iteration is a
 - **COW and threads reuse the list playbook:** `map_unique` (rc>1 →
   structural clone, retain keys/values) backs `m[k]=v` and `del`;
   `map_copy` (deep: strcopy keys, send-copy values) backs channels and
-  spawn. Value-slot rc helpers are the *same* generated helpers lists
-  use (`listElem*` keyed by element type), via a one-line adapter.
+  spawn. `m[k]=v` works through any assignable map place, not just a bare
+  variable: the load/unique/store-back goes through `genPlace` on the
+  map-typed base (struct field chain, list/array element field, nested
+  struct), so `s.m["k"] = 7` inserts instead of taking the read path's
+  key-not-found trap. Value-slot rc helpers are the *same* generated helpers
+  lists use (`listElem*` keyed by element type), via a one-line adapter.
 - **Iteration takes a snapshot reference:** `for (k in m)` retains the
   map into a hidden owned slot (name `for.map` — the `.` makes it
   unwritable from Simple) in its own scope, so `return`/`break` unwind

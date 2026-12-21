@@ -1,0 +1,10 @@
+// Regression: m[k] = v where m is a map field of a struct.
+// Before the fix: runtime error: key not found: k (exit 1).
+struct Box { m: map str int }
+
+fn main() {
+    let mut m = map str int;
+    let mut b = Box { m: m };
+    b.m["k"] = 7;
+    print(b.m["k"]);
+}
