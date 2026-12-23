@@ -1,0 +1,23 @@
+// str_from_fixed.simp: a valid pointer whose low 32 bits are zero
+// (0x700000000) must not be mistaken for null by str_from.
+extern fn mmap(addr: u64, length: u64, prot: i32, flags: i32, fd: i32, offset: u64) -> *u8;
+extern fn memset(p: *u8, c: i32, n: u64) -> *u8;
+
+fn map_flags() -> i32 {
+    if (target_os() == "macos") {
+        return i32(4114);
+    }
+    return i32(50);
+}
+
+fn main() {
+    unsafe {
+        let p = mmap(u64(30064771072), u64(4096), i32(3), map_flags(), i32(-1), u64(0));
+        if (p == null) {
+            print("mmap failed");
+            return;
+        }
+        let _ = memset(p, i32(65), u64(2));
+        print(str_from(p, 2));
+    }
+}
